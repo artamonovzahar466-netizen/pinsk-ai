@@ -3505,6 +3505,7 @@ app.post("/api/design/generate", auth, async (req, res) => {
     // ==========================================
 
    
+
 function parseStudioProject(raw) {
   if (typeof raw !== "string" || !raw.trim()) {
     throw new Error("Gemini вернул пустой ответ.");
