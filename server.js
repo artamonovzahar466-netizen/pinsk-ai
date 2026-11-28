@@ -281,6 +281,7 @@ app.use(express.urlencoded({
 }));
 
 
+
 // ==========================================
 // DATABASE INITIALIZATION
 // ==========================================
@@ -346,6 +347,17 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
 
+    -- PASSWORD RESET
+    CREATE TABLE IF NOT EXISTS password_resets (
+      email TEXT PRIMARY KEY,
+      code_hash TEXT NOT NULL,
+      expires_at BIGINT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      last_sent_at BIGINT NOT NULL,
+      verified_at BIGINT,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user
       ON sessions(user_id);
 
@@ -363,6 +375,9 @@ async function initializeDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_usage_user_date
       ON daily_usage(user_id, usage_date);
+
+    CREATE INDEX IF NOT EXISTS idx_password_resets_expiry
+      ON password_resets(expires_at);
   `);
 
   await pool.query(`
@@ -397,6 +412,11 @@ async function initializeDatabase() {
 
   await pool.query(`
     DELETE FROM sessions
+    WHERE expires_at <= $1
+  `, [Date.now()]);
+
+  await pool.query(`
+    DELETE FROM password_resets
     WHERE expires_at <= $1
   `, [Date.now()]);
 
