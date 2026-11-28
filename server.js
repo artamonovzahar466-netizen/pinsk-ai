@@ -1210,6 +1210,401 @@ app.post("/api/auth/login", async (req, res) => {
   }
 });
 
+// ==========================================
+// PASSWORD RECOVERY — ШАГ 1
+// ОТПРАВКА КОДА НА EMAIL
+// ==========================================
+
+app.post("/api/auth/forgot-password", async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+
+    const email = String(req.body.email || "")
+      .trim()
+      .toLowerCase();
+
+    if (
+      email.length > 254 ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
+    ) {
+      return res.status(400).json({
+        error: "Введи правильный email."
+      });
+    }
+
+    const userResult = await pool.query(
+      "SELECT id FROM users WHERE LOWER(email) = $1",
+      [email]
+    );
+
+    // Не раскрываем, существует ли аккаунт
+    if (!userResult.rows.length) {
+      return res.json({
+        success: true,
+        message: "Если аккаунт существует, код будет отправлен на почту."
+      });
+    }
+
+    const now = Date.now();
+
+    const existing = await pool.query(`
+      SELECT last_sent_at
+      FROM password_resets
+      WHERE email = $1
+    `, [email]);
+
+    if (
+      existing.rows.length &&
+      now - Number(existing.rows[0].last_sent_at) < 60000
+    ) {
+      return res.status(429).json({
+        error: "Подожди минуту перед повторной отправкой кода."
+      });
+    }
+
+    const code = String(crypto.randomInt(100000, 1000000));
+
+    const codeHash = crypto.createHash("sha256")
+      .update(code)
+      .digest("hex");
+
+    await pool.query(`
+      INSERT INTO password_resets (
+        email,
+        code_hash,
+        expires_at,
+        attempts,
+        last_sent_at,
+        verified_at
+      )
+      VALUES ($1, $2, $3, 0, $4, NULL)
+      ON CONFLICT(email) DO UPDATE SET
+        code_hash = EXCLUDED.code_hash,
+        expires_at = EXCLUDED.expires_at,
+        attempts = 0,
+        last_sent_at = EXCLUDED.last_sent_at,
+        verified_at = NULL
+    `, [
+      email,
+      codeHash,
+      now + 10 * 60 * 1000,
+      now
+    ]);
+
+    try {
+      await sendVerificationEmail(email, code);
+    } catch (mailError) {
+      console.error(
+        "Password recovery email error:",
+        mailError.message
+      );
+
+      await pool.query(
+        "DELETE FROM password_resets WHERE email = $1",
+        [email]
+      );
+
+      return res.status(503).json({
+        error: "Не удалось отправить письмо. Попробуй позже."
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Если аккаунт существует, код отправлен на почту."
+    });
+
+  } catch (error) {
+    console.error("Forgot password error:", error.message);
+
+    return res.status(500).json({
+      error: "Не удалось запросить восстановление пароля."
+    });
+  }
+});
+
+// ==========================================
+// PASSWORD RECOVERY — ШАГ 2
+// ПРОВЕРКА КОДА
+// ==========================================
+
+app.post("/api/auth/verify-reset-code", async (req, res) => {
+  const client = await pool.connect();
+
+  try {
+    res.setHeader("Cache-Control", "no-store");
+
+    const email = String(req.body.email || "")
+      .trim()
+      .toLowerCase();
+
+    const code = String(req.body.code || "").trim();
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({
+        error: "Некорректный email."
+      });
+    }
+
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({
+        error: "Введи шестизначный код из письма."
+      });
+    }
+
+    await client.query("BEGIN");
+
+    const result = await client.query(`
+      SELECT *
+      FROM password_resets
+      WHERE email = $1
+      FOR UPDATE
+    `, [email]);
+
+    const reset = result.rows[0];
+
+    if (!reset) {
+      await client.query("ROLLBACK");
+
+      return res.status(400).json({
+        error: "Код не найден. Запроси новый код."
+      });
+    }
+
+    if (Number(reset.expires_at) <= Date.now()) {
+      await client.query(
+        "DELETE FROM password_resets WHERE email = $1",
+        [email]
+      );
+
+      await client.query("COMMIT");
+
+      return res.status(400).json({
+        error: "Срок действия кода истёк. Запроси новый."
+      });
+    }
+
+    if (Number(reset.attempts) >= 5) {
+      await client.query("ROLLBACK");
+
+      return res.status(429).json({
+        error: "Слишком много попыток. Запроси новый код."
+      });
+    }
+
+    const submittedHash = crypto.createHash("sha256")
+      .update(code)
+      .digest("hex");
+
+    const actual = Buffer.from(submittedHash, "hex");
+    const expected = Buffer.from(reset.code_hash, "hex");
+
+    const valid =
+      actual.length === expected.length &&
+      crypto.timingSafeEqual(actual, expected);
+
+    if (!valid) {
+      await client.query(`
+        UPDATE password_resets
+        SET attempts = attempts + 1
+        WHERE email = $1
+      `, [email]);
+
+      await client.query("COMMIT");
+
+      return res.status(400).json({
+        error: "Неверный код подтверждения."
+      });
+    }
+
+    await client.query(`
+      UPDATE password_resets
+      SET verified_at = $1
+      WHERE email = $2
+    `, [Date.now(), email]);
+
+    await client.query("COMMIT");
+
+    return res.json({
+      success: true,
+      message: "Код подтверждён. Теперь задай новый пароль."
+    });
+
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {}
+
+    console.error("Verify reset code error:", error.message);
+
+    return res.status(500).json({
+      error: "Не удалось проверить код."
+    });
+
+  } finally {
+    client.release();
+  }
+});
+
+// ==========================================
+// PASSWORD RECOVERY — ШАГ 3
+// УСТАНОВКА НОВОГО ПАРОЛЯ
+// ==========================================
+
+app.post("/api/auth/reset-password", async (req, res) => {
+  const client = await pool.connect();
+
+  try {
+    res.setHeader("Cache-Control", "no-store");
+
+    const email = String(req.body.email || "")
+      .trim()
+      .toLowerCase();
+
+    const code = String(req.body.code || "").trim();
+    const password = String(req.body.password || "");
+    const passwordRepeat = String(
+      req.body.passwordRepeat || ""
+    );
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({
+        error: "Некорректный email."
+      });
+    }
+
+    if (!/^\d{6}$/.test(code)) {
+      return res.status(400).json({
+        error: "Некорректный код подтверждения."
+      });
+    }
+
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({
+        error: "Пароль должен содержать от 8 до 128 символов."
+      });
+    }
+
+    if (password !== passwordRepeat) {
+      return res.status(400).json({
+        error: "Пароли не совпадают."
+      });
+    }
+
+    await client.query("BEGIN");
+
+    const resetResult = await client.query(`
+      SELECT *
+      FROM password_resets
+      WHERE email = $1
+      FOR UPDATE
+    `, [email]);
+
+    const reset = resetResult.rows[0];
+    const now = Date.now();
+
+    if (
+      !reset ||
+      !reset.verified_at ||
+      now - Number(reset.verified_at) > 10 * 60 * 1000 ||
+      Number(reset.expires_at) <= now
+    ) {
+      await client.query("ROLLBACK");
+
+      return res.status(400).json({
+        error: "Сначала подтверди код или запроси новый."
+      });
+    }
+
+    if (Number(reset.attempts) >= 5) {
+      await client.query("ROLLBACK");
+
+      return res.status(429).json({
+        error: "Слишком много попыток. Запроси новый код."
+      });
+    }
+
+    const submittedHash = crypto.createHash("sha256")
+      .update(code)
+      .digest("hex");
+
+    const actual = Buffer.from(submittedHash, "hex");
+    const expected = Buffer.from(reset.code_hash, "hex");
+
+    const valid =
+      actual.length === expected.length &&
+      crypto.timingSafeEqual(actual, expected);
+
+    if (!valid) {
+      await client.query(`
+        UPDATE password_resets
+        SET attempts = attempts + 1
+        WHERE email = $1
+      `, [email]);
+
+      await client.query("COMMIT");
+
+      return res.status(400).json({
+        error: "Неверный код подтверждения."
+      });
+    }
+
+    const userResult = await client.query(
+      "SELECT id FROM users WHERE LOWER(email) = $1 FOR UPDATE",
+      [email]
+    );
+
+    if (!userResult.rows.length) {
+      await client.query("ROLLBACK");
+
+      return res.status(400).json({
+        error: "Аккаунт не найден."
+      });
+    }
+
+    const newPasswordHash = makePasswordHash(password);
+
+    await client.query(`
+      UPDATE users
+      SET password_hash = $1
+      WHERE LOWER(email) = $2
+    `, [newPasswordHash, email]);
+
+    // Завершаем все старые сессии пользователя
+    await client.query(`
+      DELETE FROM sessions
+      WHERE user_id = $1
+    `, [userResult.rows[0].id]);
+
+    // Удаляем использованный код
+    await client.query(
+      "DELETE FROM password_resets WHERE email = $1",
+      [email]
+    );
+
+    await client.query("COMMIT");
+
+    return res.json({
+      success: true,
+      message: "Пароль успешно изменён. Теперь войди с новым паролем."
+    });
+
+  } catch (error) {
+    try {
+      await client.query("ROLLBACK");
+    } catch {}
+
+    console.error("Reset password error:", error.message);
+
+    return res.status(500).json({
+      error: "Не удалось изменить пароль. Попробуй позже."
+    });
+
+  } finally {
+    client.release();
+  }
+});
+
 
 // ==========================================
 // CURRENT USER
