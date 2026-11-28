@@ -2026,7 +2026,7 @@ function convertToGeminiContents(messages) {
 
         if (item.type === "file_data") {
           const url = String(item.file_data?.url || "").trim();
-          const match = url.match(/^data:(application\/pdf);base64,([\s\S]+)$/i);
+         const urlMatch = url.match(/^data:(application\/pdf);base64,([\s\S]+)$/i);
           if (!match) return { text: "[PDF не удалось обработать: неверный формат данных]" };
 
           if (!match) {
