@@ -3725,35 +3725,74 @@ function parseStudioProject(raw) {
 
     let generated = parseStudioProject(answer);
 
+    
     // ==========================================
     // RETRY IF RESPONSE FORMAT IS INVALID
     // ==========================================
 
-    if (!generated || !generated.html.trim()) {
+    const studioSystemInstruction =
+      "Ты — ведущий frontend-разработчик, арт-директор и UI/UX-дизайнер Pinsk AI. " +
+      designLanguageInstruction + " " +
+
+      "ТВОЯ ЗАДАЧА: создавать полноценные, визуально законченные, современные сайты, " +
+      "а не текстовые макеты, описания или простые HTML-заготовки. " +
+
+      "ОБЯЗАТЕЛЬНЫЕ ТРЕБОВАНИЯ К ДИЗАЙНУ: " +
+      "создавай выразительную композицию, качественную типографику, " +
+      "профессиональную цветовую палитру, большие визуальные блоки, " +
+      "карточки, сетки, отступы, кнопки, навигацию и адаптивную мобильную версию. " +
+      "Не используй пустой белый экран, стандартный браузерный вид, " +
+      "голый текст или неоформленные HTML-элементы. " +
+
+      "ИЗОБРАЖЕНИЯ: " +
+      "для фотографий используй реальные прямые HTTPS URL изображений, " +
+      "например изображения Unsplash Source с конкретными photo ID: " +
+      "https://images.unsplash.com/photo-1495474472287-4d71bcdd2085. " +
+      "Указывай изображения через обычный HTML img и CSS background-image. " +
+      "Не превращай URL в Markdown-ссылки. Не добавляй кавычки внутрь URL. " +
+
+      "HTML: " +
+      "верни полноценное содержимое body с семантическими элементами header, " +
+      "nav, main, section, article и footer по необходимости. " +
+      "Используй реальные ссылки-якоря вида href=\"#menu\". " +
+      "Не используй ссылки на сайт Pinsk для внутренних переходов. " +
+
+      "CSS: " +
+      "создай полный самостоятельный CSS для всего сайта. " +
+      "Обязательно добавь адаптивность для мобильных экранов. " +
+      "Используй уникальные классы проекта, чтобы стили не зависели от внешнего сайта. " +
+
+      "JAVASCRIPT: " +
+      "реализуй работающие кнопки, мобильное меню, фильтры, " +
+      "интерактивные элементы и формы, если они нужны по заданию. " +
+      "Не используй document.write и внешние скрипты. " +
+
+      "ФОРМАТ ОТВЕТА: " +
+      "верни только один корректный JSON-объект без Markdown и пояснений. " +
+      "Обязательные ключи: html, css, js. " +
+      "Все значения должны быть строками. " +
+      "html — содержимое body без тегов style и script. " +
+      "css — полный CSS. " +
+      "js — JavaScript без тегов script. " +
+      "Не пропускай CSS. Не заменяй сайт кратким описанием. " +
+      "Правильно экранируй кавычки и переносы строк в JSON.";
+
+    if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: ответ Gemini имеет неверный формат. Повторная генерация."
+        "Design Studio: неверный или неполный ответ Gemini. Повторная генерация."
       );
 
       const retryAnswer = await askAI([
         {
           role: "system",
-          content:
-            "Ты — senior frontend-разработчик и UI/UX-дизайнер Pinsk AI. " +
-            designLanguageInstruction + " " +
-            "Создай законченный адаптивный сайт. " +
-            "Верни только один корректный JSON-объект без Markdown и пояснений. " +
-            "Обязательные ключи: html, css, js. Все три значения должны быть строками. " +
-            "html — содержимое body без тегов style и script; css — полный CSS; js — JavaScript без тегов script. " +
-            "Не помещай CSS и JavaScript внутрь HTML. " +
-            "Не используй Markdown-ссылки и обратные слеши вместо CSS-символов. " +
-            "Обязательно заполни html и css. js может быть пустой строкой. " +
-            "Корректно экранируй кавычки, обратные слеши и переносы строк внутри JSON."
+          content: studioSystemInstruction
         },
         {
           role: "user",
           content:
-            "Повтори создание сайта по этому заданию. " +
-            "Верни только валидный JSON с ключами html, css, js.\n\n" +
+            "Создай полноценный готовый сайт по заданию. " +
+            "Не объясняй, как его сделать. Верни сам проект в JSON. " +
+            "Обязательно создай HTML и полный CSS.\n\n" +
             prompt
         }
       ]);
@@ -3761,35 +3800,61 @@ function parseStudioProject(raw) {
       generated = parseStudioProject(retryAnswer);
     }
 
-    if (!generated || !generated.html.trim()) {
+    if (
+      !generated ||
+      !generated.html.trim() ||
+      !generated.css.trim()
+    ) {
       console.error(
-        "Design Studio: Gemini не вернул распознаваемый HTML. Ответ:",
-        String(answer || "").slice(0, 1500)
+        "Design Studio: Gemini не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Gemini не вернул сайт в распознаваемом формате. Попробуй повторить запрос."
+        "Gemini не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
+   
     // ==========================================
     // FINAL PROJECT DATA
     // ==========================================
 
-    const html = String(generated.html || "").slice(0, 120000);
-    const css = String(generated.css || "").slice(0, 120000);
-    const js = String(generated.js || "").slice(0, 120000);
+    const html = String(generated.html || "").trim().slice(0, 120000);
+    const css = String(generated.css || "").trim().slice(0, 120000);
+    const js = String(generated.js || "").trim().slice(0, 120000);
 
-    if (!html.trim()) {
+    // Проверяем, что это действительно HTML, а не обычный текст.
+    const hasHtmlStructure =
+      /<(?:!doctype\s+html|html|body|header|main|section|div|article)\b/i.test(html);
+
+    if (!html || !hasHtmlStructure) {
       throw new Error(
-        "ИИ не создал HTML-разметку. Попробуй уточнить запрос."
+        "ИИ вернул неправильную HTML-разметку. Попробуй повторить запрос."
       );
     }
 
-    console.log("Design Studio: проект разобран", {
+    if (!css) {
+      throw new Error(
+        "ИИ не создал CSS-оформление сайта. Попробуй повторить запрос."
+      );
+    }
+
+    // Защита от повреждённых URL изображений.
+    const malformedImageUrl =
+      /https?:\/\/[^"' \n<>]*%22|https?:\/\/[^"' \n<>]*\\["']/i.test(html);
+
+    if (malformedImageUrl) {
+      console.warn(
+        "Design Studio: обнаружены подозрительные кавычки в URL."
+      );
+    }
+
+    console.log("Design Studio: проект проверен", {
       htmlLength: html.length,
       cssLength: css.length,
-      jsLength: js.length
+      jsLength: js.length,
+      hasHtmlStructure,
+      hasCss: Boolean(css)
     });
 
     return res.json({
@@ -3817,11 +3882,12 @@ function parseStudioProject(raw) {
       error: status === 503
         ? "Gemini временно перегружен (HTTP " +
           String(error.status || 503) +
-          "). Это не означает, что API-ключи недействительны. Сервер автоматически повторил запрос; попробуй ещё раз через минуту."
+          "). Попробуй ещё раз через минуту."
         : error.message || "Не удалось создать сайт. Попробуй изменить описание."
     });
   }
 });
+
 
 // ==========================================
 // DATA ANALYSIS
