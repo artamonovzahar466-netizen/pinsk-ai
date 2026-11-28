@@ -3504,206 +3504,91 @@ app.post("/api/design/generate", auth, async (req, res) => {
     // PARSE DESIGN STUDIO RESPONSE
     // ==========================================
 
-    function parseStudioProject(raw) {
-      let source = String(raw || "").trim();
+   
+function parseStudioProject(raw) {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new Error("Gemini вернул пустой ответ.");
+  }
 
-      if (!source) return null;
+  let source = raw.trim();
 
-      source = source
-        .replace(/^```(?:json|html)?\s*/i, "")
-        .replace(/\s*```$/i, "")
-        .trim();
+  // Убираем Markdown-обрамление.
+  source = source
+    .replace(/^```(?:json|html|xml)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
 
-      function validProject(value) {
-        if (typeof value === "string") {
-          try {
-            return validProject(JSON.parse(value));
-          } catch {
-            return null;
-          }
-        }
+  let project = null;
 
-        if (
-          !value ||
-          typeof value !== "object" ||
-          Array.isArray(value)
-        ) {
-          return null;
-        }
+  // 1. Пробуем распознать чистый JSON.
+  try {
+    project = JSON.parse(source);
+  } catch (_) {}
 
-        if (
-          typeof value.html !== "string" ||
-          !value.html.trim()
-        ) {
-          return null;
-        }
+  // 2. Пробуем найти JSON внутри поясняющего текста.
+  if (!project) {
+    const first = source.indexOf("{");
+    const last = source.lastIndexOf("}");
 
-        return {
-          html: value.html,
-          css: typeof value.css === "string" ? value.css : "",
-          js: typeof value.js === "string" ? value.js : ""
-        };
-      }
-
-      // 1. Обычный JSON.
+    if (first !== -1 && last > first) {
       try {
-        const parsed = validProject(JSON.parse(source));
-        if (parsed) return parsed;
-      } catch {}
-
-      // 2. JSON внутри пояснений.
-      let depth = 0;
-      let start = -1;
-      let inString = false;
-      let escaped = false;
-
-      for (let i = 0; i < source.length; i++) {
-        const char = source[i];
-
-        if (inString) {
-          if (escaped) {
-            escaped = false;
-          } else if (char === "\\") {
-            escaped = true;
-          } else if (char === '"') {
-            inString = false;
-          }
-
-          continue;
-        }
-
-        if (char === '"') {
-          inString = true;
-        } else if (char === "{") {
-          if (depth === 0) start = i;
-          depth++;
-        } else if (char === "}") {
-          depth--;
-
-          if (depth === 0 && start !== -1) {
-            try {
-              const parsed = validProject(
-                JSON.parse(source.slice(start, i + 1))
-              );
-
-              if (parsed) return parsed;
-            } catch {}
-
-            start = -1;
-          }
-        }
-      }
-
-      // 3. Попытка разобрать отдельные JSON-строки.
-      function readJsonString(text, position) {
-        if (position < 0 || text[position] !== '"') {
-          return null;
-        }
-
-        let escaped = false;
-
-        for (let i = position + 1; i < text.length; i++) {
-          const char = text[i];
-
-          if (escaped) {
-            escaped = false;
-          } else if (char === "\\") {
-            escaped = true;
-          } else if (char === '"') {
-            try {
-              return JSON.parse(text.slice(position, i + 1));
-            } catch {
-              return null;
-            }
-          }
-        }
-
-        return null;
-      }
-
-      const cssMatches = [
-        ...source.matchAll(/["']css["']\s*:\s*"/g)
-      ];
-
-      const jsMatches = [
-        ...source.matchAll(/["']js["']\s*:\s*"/g)
-      ];
-
-      if (cssMatches.length || jsMatches.length) {
-        const cssPosition = cssMatches.length
-          ? cssMatches[cssMatches.length - 1].index +
-            cssMatches[cssMatches.length - 1][0].length - 1
-          : -1;
-
-        const jsPosition = jsMatches.length
-          ? jsMatches[jsMatches.length - 1].index +
-            jsMatches[jsMatches.length - 1][0].length - 1
-          : -1;
-
-        const htmlEnd = cssMatches.length
-          ? cssMatches[cssMatches.length - 1].index
-          : jsMatches[jsMatches.length - 1].index;
-
-        let html = source.slice(0, htmlEnd).trim();
-
-        html = html
-          .replace(/^\{\s*["']html["']\s*:\s*"/i, "")
-          .replace(/["']\s*,?\s*$/i, "")
-          .trim();
-
-        const css = cssPosition >= 0
-          ? readJsonString(source, cssPosition) || ""
-          : "";
-
-        const js = jsPosition >= 0
-          ? readJsonString(source, jsPosition) || ""
-          : "";
-
-        if (html && (css || js)) {
-          return { html, css, js };
-        }
-      }
-
-      // 4. Обычный HTML с тегами style и script.
-      const htmlStart = source.search(
-        /<!doctype\s+html|<html[\s>]|<body[\s>]|<[a-z][a-z0-9-]*[\s>]/i
-      );
-
-      if (htmlStart !== -1) {
-        let html = source.slice(htmlStart);
-
-        const cssParts = [];
-        const jsParts = [];
-
-        html = html.replace(
-          /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
-          (_, css) => {
-            cssParts.push(css);
-            return "";
-          }
-        );
-
-        html = html.replace(
-          /<script\b[^>]*>([\s\S]*?)<\/script>/gi,
-          (_, js) => {
-            jsParts.push(js);
-            return "";
-          }
-        );
-
-        const body = html.match(
-          /<body\b[^>]*>([\s\S]*?)<\/body>/i
-        );
-
-        return {
-          html: body ? body[1] : html,
-          css: cssParts.join("\n"),
-          js: jsParts.join("\n")
-        };
-      }
-
-      return null;
+        project = JSON.parse(source.slice(first, last + 1));
+      } catch (_) {}
     }
+  }
+
+  let html = "";
+  let css = "";
+  let js = "";
+
+  if (project && typeof project === "object") {
+    html = String(project.html || project.HTML || "");
+    css = String(project.css || project.CSS || "");
+    js = String(project.js || project.javascript || "");
+  }
+
+  // 3. Если Gemini прислал обычный HTML, принимаем его напрямую.
+  if (!html && /<(?:!doctype|html|head|body|main|div|section|header)\b/i.test(source)) {
+    html = source;
+  }
+
+  if (!html.trim()) {
+    throw new Error(
+      "Gemini не вернул HTML сайта. Попробуй повторить запрос."
+    );
+  }
+
+  // 4. Извлекаем встроенные CSS.
+  html = html.replace(
+    /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
+    (_, content) => {
+      css += "\n" + content;
+      return "";
+    }
+  );
+
+  // 5. Извлекаем встроенный JavaScript.
+  html = html.replace(
+    /<script\b[^>]*>([\s\S]*?)<\/script>/gi,
+    (_, content) => {
+      js += "\n" + content;
+      return "";
+    }
+  );
+
+  // 6. Проверяем, что осталась HTML-разметка.
+  if (!/<[a-z][\s\S]*>/i.test(html)) {
+    throw new Error(
+      "Gemini вернул ответ без корректной HTML-разметки."
+    );
+  }
+
+  return {
+    html: html.trim(),
+    css: css.trim(),
+    js: js.trim()
+  };
+}
 
     // ==========================================
     // GEMINI PROMPT
