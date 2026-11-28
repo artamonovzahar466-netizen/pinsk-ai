@@ -3666,6 +3666,54 @@ function initEvents() {
   $("fileInput")?.addEventListener("change", event => {
     addSelectedFiles(event.target.files);
   });
+   
+  // Вставка скриншотов через Ctrl+V
+  if (!document.documentElement.dataset.pinskPasteBound) {
+    document.documentElement.dataset.pinskPasteBound = "true";
+
+    document.addEventListener("paste", event => {
+      if (currentPage !== "chat" || imageMode) return;
+
+      const prompt = $("prompt");
+
+      // Обрабатываем вставку в поле сообщения.
+      if (event.target !== prompt) return;
+
+      const items = Array.from(
+        event.clipboardData?.items || []
+      );
+
+      const images = items
+        .filter(item =>
+          item.kind === "file" &&
+          /^image\/(png|jpeg|webp|gif)$/i.test(item.type)
+        )
+        .map(item => item.getAsFile())
+        .filter(Boolean);
+
+      if (!images.length) return;
+
+      event.preventDefault();
+
+      const files = images.map((file, index) => {
+        const extension = file.type.split("/")[1] || "png";
+
+        return new File(
+          [file],
+          `pinsk-screenshot-${Date.now()}-${index + 1}.${extension}`,
+          {
+            type: file.type,
+            lastModified: Date.now()
+          }
+        );
+      });
+
+      addSelectedFiles(files);
+
+      toast("Скриншот добавлен во вложения.");
+    });
+  }
+
 
   $("mobileMenu")?.addEventListener("click", () => {
     $("sidebar")?.classList.toggle("open");
