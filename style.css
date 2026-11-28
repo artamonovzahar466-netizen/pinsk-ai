@@ -1346,3 +1346,45 @@ button {
   .composer .reasoning-compact { padding: 5px 8px !important; font-size: 10px !important; }
   .main:has(.composer-area) .workspace { padding-bottom: 145px !important; }
 }
+
+
+/* =========================================
+   PINSK — ПЛАВАЮЩЕЕ ПОЛЕ ВВОДА
+   ========================================= */
+
+.main:has(.composer-area) {
+  position: relative;
+  overflow: hidden;
+}
+
+.main:has(.composer-area) .composer-area {
+  position: absolute !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  z-index: 30 !important;
+
+  width: 100% !important;
+  max-width: 850px !important;
+  margin: 0 auto !important;
+
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+
+  padding: 8px 20px 12px !important;
+}
+
+.main:has(.composer-area) .workspace {
+  padding-bottom: 165px !important;
+}
+
+@media (max-width: 760px) {
+  .main:has(.composer-area) .composer-area {
+    padding: 7px 9px calc(10px + env(safe-area-inset-bottom)) !important;
+  }
+
+  .main:has(.composer-area) .workspace {
+    padding-bottom: 155px !important;
+  }
+}
