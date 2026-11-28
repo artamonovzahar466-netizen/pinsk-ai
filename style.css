@@ -1,4 +1,13 @@
 
+
+
+
+
+
+
+
+
+
 :root {
   --bg: #101014;
   --sidebar: #17171d;
@@ -638,9 +647,9 @@ button {
 
 .composer-area {
   width: 100%;
-  max-width: 840px;
+  max-width: 850px;
   margin: 0 auto;
-  padding: 12px 25px 20px;
+  padding: 10px 25px 19px;
 }
 
 .composer {
@@ -649,8 +658,8 @@ button {
   width: 100%;
   border: 1px solid #41404e;
   background: #1d1d25;
-  border-radius: 24px;
-  padding: 15px 16px 12px;
+  border-radius: 17px;
+  padding: 11px 14px 10px;
   box-shadow: 0 10px 40px #00000020;
   transition: border-color .2s ease, box-shadow .2s ease, background .2s ease;
 }
@@ -663,18 +672,18 @@ button {
 .composer textarea {
   display: block;
   width: 100%;
-  min-height: 64px;
-  max-height: 260px;
-  resize: vertical;
+  min-height: 32px;
+  max-height: 150px;
+  resize: none;
   overflow-y: auto;
   background: transparent;
   color: var(--text);
   border: 0;
   outline: 0;
-  padding: 5px 3px 12px;
+  padding: 5px 4px 7px;
   margin: 0;
-  line-height: 1.55;
-  font-size: 15px;
+  line-height: 1.5;
+  font-size: 14px;
   font-family: inherit;
   transition: min-height .18s ease;
 }
@@ -754,8 +763,8 @@ button {
 
 @media (max-width: 600px) {
   .composer-area { padding: 9px 10px 13px; }
-  .composer { border-radius: 21px; padding: 12px 12px 10px; }
-  .composer textarea { min-height: 60px; max-height: 240px; font-size: 14px; resize: vertical; }
+  .composer { border-radius: 17px; padding: 11px 12px 9px; }
+  .composer textarea { min-height: 32px; max-height: 150px; font-size: 14px; resize: none; }
   .composer-tools { gap: 8px; }
   .composer-left { gap: 6px; }
   .tool-button { min-height: 32px; padding: 6px 10px; font-size: 11px; }
@@ -1073,45 +1082,15 @@ button {
   .sidebar {
     position: fixed;
     z-index: 8;
-    z-index: 30;
     left: -280px;
     top: 0;
     bottom: 0;
-
-    width: 260px;
-    min-width: 260px;
-    height: 100vh;
-    height: 100dvh;
-    min-height: 0;
-
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    -webkit-overflow-scrolling: touch;
-
     transition: left 0.25s;
     box-shadow: 15px 0 50px #00000060;
   }
 
   .sidebar.open {
     left: 0;
-  }
-
-  .history-section {
-    flex: 1 0 auto;
-    min-height: 80px;
-    overflow: visible;
-  }
-
-  .history {
-    max-height: none;
-    overflow: visible;
-  }
-
-  .sidebar-bottom {
-    flex-shrink: 0;
-    margin-top: 16px;
-    padding-bottom: 8px;
   }
 
   .mobile-menu {
@@ -1236,194 +1215,134 @@ button {
   .workspace { max-width: 1120px; }
   .composer-area { max-width: 860px; }
 }
-.composer textarea { min-height: 64px; max-height: 260px; }
+.composer textarea { min-height: 32px; max-height: 150px; resize: none; }
 
 
-
-/* ==========================================
-   PINSK — FLOATING COMPOSER
-========================================== */
-
-/* Чат прокручивается под плавающим полем */
-.main:has(.composer-area) .workspace {
-  padding-bottom: 190px;
+/* CHAT + COMPOSER: скрываем край прокручиваемой переписки за нижней панелью.
+   Фон footer должен быть непрозрачным, чтобы содержимое сообщений не просвечивало
+   в верхнем отступе и не выглядело как чёрная разделительная полоска. */
+.main:has(.workspace) .workspace {
+  padding-bottom: 0;
+  border-bottom: 0 !important;
+  box-shadow: none !important;
 }
-
-/* Внешняя панель растягивается прозрачно */
 .main:has(.composer-area) .composer-area {
-  position: absolute;
-  z-index: 20;
-  left: 0;
-  right: 0;
-  bottom: 0;
-
-  width: 100%;
-  max-width: none;
-  margin: 0 auto;
-
-  padding: 12px 25px 20px;
-  background: transparent !important;
+  position: relative;
+  z-index: 5;
   border: 0 !important;
+  border-top: 0 !important;
   box-shadow: none !important;
+  background: var(--bg) !important;
+  margin-top: 0;
+  padding-top: 6px;
 }
-
-/* Само поле сохраняет прежнюю ширину */
-.main:has(.composer-area) .composer {
-  width: 100%;
-  max-width: 860px;
-  margin: 0 auto;
-
-  background: #1d1d25 !important;
-  border: 1px solid #41404e !important;
-  border-radius: 24px !important;
-  box-shadow: 0 8px 35px #00000045 !important;
-}
-
-/* Предупреждение под полем */
-.main:has(.composer-area) .disclaimer {
-  text-align: center;
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
-  margin-top: 7px;
-}
-
-/* Мобильная версия */
-@media (max-width: 760px) {
-  .main:has(.composer-area) .composer-area {
-    padding: 10px 12px 15px;
-    z-index: 5;
-  }
-
-  .main:has(.composer-area) .workspace {
-    padding-bottom: 180px;
-  }
-
-  .sidebar.open {
-    z-index: 30;
-  }
-}
-
-/* ==========================================
-   PINSK AI — CHAT INTERFACE FINAL FIX
-   ========================================== */
-
-:root {
-  --pinsk-bg: #101014;
-  --pinsk-sidebar: #17171d;
-  --pinsk-panel: #1d1d25;
-  --pinsk-border: #30303a;
-  --pinsk-accent: #8b78ff;
-}
-
-/* Основной экран чата */
-#chat,
-.chat-container,
-.chat-layout,
-.main-content {
-  background: var(--pinsk-bg);
-}
-
-/* Область сообщений */
-#messages,
-.messages,
-.chat-messages,
-#chatMessages,
-.message-list {
-  background: transparent !important;
-  border: none !important;
-  box-shadow: none !important;
-}
-
-/* Нижняя область чата */
-.chat-input-container,
-.input-container,
-.composer-container,
-.chat-composer,
-#chatForm {
-  background: var(--pinsk-bg) !important;
-  border-top: none !important;
-  box-shadow: none !important;
-}
-
-/* Убираем разделительные линии */
-.chat-input-container::before,
-.chat-input-container::after,
-.input-container::before,
-.input-container::after,
-.chat-composer::before,
-.chat-composer::after {
-  display: none !important;
+.main:has(.composer-area) .composer-area::before {
   content: none !important;
+  display: none !important;
 }
 
-/* Поле ввода */
-#prompt,
-#chatInput,
-textarea.chat-input,
-.chat-input textarea {
-  background: var(--pinsk-panel) !important;
-  color: #f2f2f5 !important;
-  border: 1px solid var(--pinsk-border) !important;
-  border-radius: 18px !important;
+
+
+/* PINSK AI — компактное поле ввода в стиле ChatGPT */
+.main:has(.composer-area) .composer-area {
+  padding: 8px 20px 12px !important;
+}
+.main:has(.composer-area) .composer {
+  padding: 10px 14px 9px !important;
+  border-radius: 24px !important;
+  gap: 0 !important;
+}
+.main:has(.composer-area) .composer textarea,
+.composer textarea {
+  min-height: 38px !important;
+  max-height: 180px !important;
+  padding: 4px 2px 7px !important;
+  margin: 0 !important;
+  resize: none !important;
+  font-size: 14px !important;
+  line-height: 1.45 !important;
+  border: 0 !important;
+  outline: 0 !important;
   box-shadow: none !important;
-  outline: none;
-  resize: none;
-  min-height: 48px;
-  max-height: 180px;
 }
-
-/* Фокус поля */
-#prompt:focus,
-#chatInput:focus,
-textarea.chat-input:focus {
-  border-color: var(--pinsk-accent) !important;
-  box-shadow: 0 0 0 2px rgba(139, 120, 255, 0.12) !important;
+.composer-tools.composer-tools-compact {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 8px !important;
+  margin-top: 4px !important;
+  padding-top: 3px !important;
+  border: 0 !important;
+  box-shadow: none !important;
 }
-
-/* Кнопки отправки */
-#sendButton,
-.send-button,
-button[type="submit"] {
-  transition: background 0.2s ease, transform 0.2s ease;
+.composer-left.composer-left-compact {
+  display: flex !important;
+  align-items: center !important;
+  flex-wrap: nowrap !important;
+  gap: 7px !important;
+  min-width: 0 !important;
 }
-
-/* Фиолетовый акцент */
-#sendButton:hover,
-.send-button:hover {
-  background: var(--pinsk-accent);
+.composer .paperclip-button {
+  width: 34px !important;
+  min-width: 34px !important;
+  height: 34px !important;
+  min-height: 34px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  background: transparent !important;
+  border-radius: 50% !important;
+  font-size: 18px !important;
 }
-
-/* Ответы AI */
-.message.assistant,
-.assistant-message,
-.ai-message {
-  background: transparent;
-  border: none;
-  box-shadow: none;
+.composer .paperclip-button:hover,
+.composer .composer-mic-button:hover {
+  background: #ffffff12 !important;
 }
-
-/* Скролл чата */
-#messages,
-.chat-messages,
-.message-list {
-  scrollbar-width: thin;
-  scrollbar-color: #454052 transparent;
+.composer .reasoning-compact {
+  min-height: 31px !important;
+  padding: 5px 10px !important;
+  font-size: 11px !important;
+  white-space: nowrap !important;
+  border-radius: 999px !important;
 }
-
-/* Мобильная версия */
-@media (max-width: 768px) {
-  .chat-input-container,
-  .input-container,
-  .chat-composer,
-  #chatForm {
-    padding: 10px 12px;
-  }
-
-  #prompt,
-  #chatInput,
-  textarea.chat-input {
-    border-radius: 15px !important;
-    min-height: 44px;
-  }
+.composer .composer-mic-button {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: 34px !important;
+  min-width: 34px !important;
+  height: 34px !important;
+  min-height: 34px !important;
+  padding: 0 !important;
+  margin: 0 2px 0 auto !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  font-size: 17px !important;
+}
+.composer .send-button,
+.composer .stop-generation-button {
+  flex: 0 0 36px !important;
+  width: 36px !important;
+  min-width: 36px !important;
+  height: 36px !important;
+  min-height: 36px !important;
+  border-radius: 50% !important;
+}
+.main:has(.composer-area) .disclaimer {
+  margin-top: 6px !important;
+  font-size: 10px !important;
+}
+.main:has(.composer-area) .workspace {
+  padding-bottom: 155px !important;
+}
+#imageModeButton, .pinsk-image-mode { display: none !important; }
+@media (max-width: 760px) {
+  .main:has(.composer-area) .composer-area { padding: 7px 9px 10px !important; }
+  .main:has(.composer-area) .composer { padding: 9px 10px 8px !important; border-radius: 20px !important; }
+  .main:has(.composer-area) .composer textarea,
+  .composer textarea { min-height: 38px !important; max-height: 140px !important; font-size: 14px !important; }
+  .composer-tools.composer-tools-compact,
+  .composer-left.composer-left-compact { gap: 5px !important; }
+  .composer .reasoning-compact { padding: 5px 8px !important; font-size: 10px !important; }
+  .main:has(.composer-area) .workspace { padding-bottom: 145px !important; }
 }
