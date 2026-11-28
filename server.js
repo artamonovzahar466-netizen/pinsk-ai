@@ -3501,28 +3501,36 @@ app.post("/api/design/generate", auth, async (req, res) => {
     }
 
    
+
 // ==========================================
 // PARSE DESIGN STUDIO RESPONSE
 // ==========================================
 
 function parseStudioProject(raw) {
-  let source = String(raw || "").trim();
+  let source = String(raw || "")
+    .replace(/^\uFEFF/, "")
+    .trim();
 
   if (!source) return null;
 
   // Удаляем Markdown-обёртки.
   source = source
-    .replace(/^\uFEFF/, "")
-    .replace(/^```(?:json|html|javascript|css)?\s*/i, "")
-    .replace(/\s*```$/i, "")
+    .replace(/^```(?:json|html|javascript|css|js)?\s*/i, "")
+    .replace(/\s*```\s*$/i, "")
     .trim();
 
   function cleanCode(value) {
     return String(value || "")
       .replace(/\r\n/g, "\n")
-      .replace(/^\s*```(?:html|css|javascript|js)?\s*/i, "")
+      .replace(/^```(?:html|css|javascript|js)?\s*/i, "")
       .replace(/\s*```\s*$/i, "")
       .trim();
+  }
+
+  function looksLikeHtml(value) {
+    return /<(?:!doctype\s+html|html|head|body|header|nav|main|section|article|div|footer|h[1-6]|form|button|p|ul|ol|img|a)\b/i.test(
+      String(value || "")
+    );
   }
 
   function validProject(value) {
@@ -3539,25 +3547,23 @@ function parseStudioProject(raw) {
     }
 
     const html = cleanCode(value.html);
+    const css = cleanCode(value.css);
+    const js = cleanCode(value.js);
 
-    if (!html || !/<(?:!doctype\s+html|html|body|head|main|section|div)\b/i.test(html)) {
+    if (!html || !looksLikeHtml(html)) {
       return null;
     }
 
-    return {
-      html,
-      css: cleanCode(value.css),
-      js: cleanCode(value.js)
-    };
+    return { html, css, js };
   }
 
-  // 1. Пробуем обычный JSON.
+  // 1. Пробуем разобрать ответ как обычный JSON.
   try {
     const parsed = validProject(JSON.parse(source));
     if (parsed) return parsed;
   } catch {}
 
-  // 2. Ищем JSON-объекты внутри пояснений Gemini.
+  // 2. Ищем JSON внутри пояснений Gemini.
   let depth = 0;
   let start = -1;
   let inString = false;
@@ -3599,86 +3605,93 @@ function parseStudioProject(raw) {
     }
   }
 
-  // 3. Если Gemini вернул HTML напрямую, извлекаем стили и скрипты.
-  const htmlStart = source.search(
-    /<!doctype\s+html|<html\b|<body\b/i
+  // 3. Извлекаем HTML, CSS и JS из прямого HTML-ответа.
+  const htmlMatch = source.match(
+    /<!doctype\s+html|<html\b|<body\b|<header\b|<nav\b|<main\b|<section\b|<article\b|<div\b/i
   );
 
-  if (htmlStart !== -1) {
-    let html = source.slice(htmlStart);
+  if (htmlMatch) {
+    let html = source.slice(htmlMatch.index).trim();
+
+    // Убираем возможные закрывающие Markdown-обёртки.
+    html = html.replace(/\s*```+\s*$/g, "").trim();
+
     const cssParts = [];
     const jsParts = [];
 
     html = html.replace(
       /<style\b[^>]*>([\s\S]*?)<\/style\s*>/gi,
-      (_, css) => {
-        cssParts.push(css);
+      (_, cssCode) => {
+        cssParts.push(cssCode);
         return "";
       }
     );
 
     html = html.replace(
       /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi,
-      (full, attributes, js) => {
-        if (!/\bsrc\s*=/i.test(attributes)) {
-          jsParts.push(js);
-          return "";
+      (full, attributes, jsCode) => {
+        // Внешние скрипты оставляем в HTML.
+        if (/\bsrc\s*=/i.test(attributes)) {
+          return full;
         }
 
-        return full;
+        jsParts.push(jsCode);
+        return "";
       }
     );
 
     return {
       html: html.trim(),
-      css: cssParts.join("\n"),
-      js: jsParts.join("\n")
+      css: cssParts.join("\n").trim(),
+      js: jsParts.join("\n").trim()
     };
   }
 
-  // 4. Поддерживаем ответ, где HTML, CSS и JS разделены заголовками.
-  const htmlMarker = source.search(
-    /(?:^|\n)\s*(?:HTML|index\.html)\s*:?\s*\n/i
-  );
+  // 4. Поддерживаем отдельные разделы HTML, CSS и JavaScript.
+  const markerRegex =
+    /(?:^|\n)\s*(HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)\s*:?\s*(?:\n|$)/gi;
 
-  const cssMarker = source.search(
-    /(?:^|\n)\s*(?:CSS|style\.css)\s*:?\s*\n/i
-  );
+  const markers = [];
+  let markerMatch;
 
-  const jsMarker = source.search(
-    /(?:^|\n)\s*(?:JavaScript|JS|script\.js)\s*:?\s*\n/i
-  );
+  while ((markerMatch = markerRegex.exec(source)) !== null) {
+    const label = markerMatch[1].toLowerCase();
 
-  if (htmlMarker !== -1) {
-    const markers = [
-      { type: "html", position: htmlMarker },
-      { type: "css", position: cssMarker },
-      { type: "js", position: jsMarker }
-    ]
-      .filter(item => item.position !== -1)
-      .sort((a, b) => a.position - b.position);
+    let type = "html";
 
+    if (label === "css" || label === "style.css") {
+      type = "css";
+    } else if (
+      label === "javascript" ||
+      label === "js" ||
+      label === "script.js"
+    ) {
+      type = "js";
+    }
+
+    markers.push({
+      type,
+      start: markerMatch.index,
+      contentStart: markerRegex.lastIndex
+    });
+  }
+
+  if (markers.some(item => item.type === "html")) {
     const parts = {};
 
     for (let i = 0; i < markers.length; i++) {
       const current = markers[i];
       const next = markers[i + 1];
 
-      const lineEnd = source.indexOf("\n", current.position);
-      const contentStart = lineEnd === -1
-        ? source.length
-        : lineEnd + 1;
-
-      const contentEnd = next
-        ? next.position
-        : source.length;
-
       parts[current.type] = cleanCode(
-        source.slice(contentStart, contentEnd)
+        source.slice(
+          current.contentStart,
+          next ? next.start : source.length
+        )
       );
     }
 
-    if (parts.html && /<html\b|<!doctype\s+html|<body\b/i.test(parts.html)) {
+    if (parts.html && looksLikeHtml(parts.html)) {
       return {
         html: parts.html,
         css: parts.css || "",
@@ -3687,7 +3700,7 @@ function parseStudioProject(raw) {
     }
   }
 
-  // 5. Не выдаём обычный текст за готовый сайт.
+  // 5. Если ответ не распознан, возвращаем null.
   return null;
 }
 
