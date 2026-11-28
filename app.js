@@ -1,5 +1,6 @@
 
 
+
 "use strict";
 
 /* =========================================
@@ -166,7 +167,6 @@ const VOICE_LANGUAGES = {
 let selectedAnalysisFile = null;
 
 let selectedFiles = [];
-let imageMode = false;
 let temporaryUrls = [];
 let studioFiles = { html: "", css: "", js: "" };
 let studioActiveTab = "html";
@@ -652,7 +652,6 @@ function showEmailVerification(email) {
   });
 }
 
-
 function showAuth(mode = "login") {
   const register = mode === "register";
 
@@ -672,12 +671,6 @@ function showAuth(mode = "login") {
       <label>Пароль</label>
       <input id="authPassword" type="password" placeholder="Пароль">
 
-      ${!register ? `
-        <p class="auth-switch">
-          <a href="#" id="forgotPassword">Забыли пароль?</a>
-        </p>
-      ` : ""}
-
       <button class="primary-button" id="authSubmit">
         ${register ? "Зарегистрироваться" : "Войти"}
       </button>
@@ -694,12 +687,6 @@ function showAuth(mode = "login") {
   $("authSwitch")?.addEventListener("click", event => {
     event.preventDefault();
     showAuth(register ? "login" : "register");
-  });
-
-  // Открываем восстановление пароля
-  $("forgotPassword")?.addEventListener("click", event => {
-    event.preventDefault();
-    showForgotPassword();
   });
 
   const submit = async () => {
@@ -724,6 +711,7 @@ function showAuth(mode = "login") {
 
     button.disabled = true;
     button.textContent = "Подождите...";
+
     error.textContent = "";
 
     try {
@@ -783,247 +771,54 @@ function showAuth(mode = "login") {
   });
 }
 
+async function checkAuth() {
+  try {
+    const data = await api("/api/auth/me");
 
-// ==========================================
-// PASSWORD RECOVERY — ШАГ 1
-// ЗАПРОС КОДА
-// ==========================================
+    currentUser = data.user || null;
+    updateProfile();
 
-function showForgotPassword() {
-  showModal(`
-    <div class="auth-box">
-      <h2>Восстановление пароля</h2>
-      <p>Введи email, указанный при регистрации.</p>
+    return Boolean(currentUser);
 
-      <label>Email</label>
-      <input
-        id="forgotEmail"
-        type="email"
-        placeholder="example@mail.com"
-      >
+  } catch (error) {
+    console.error("Проверка авторизации:", error);
 
-      <button class="primary-button" id="forgotSend">
-        Отправить код
-      </button>
-
-      <p id="forgotError" class="error-text"></p>
-
-      <p class="auth-switch">
-        <a href="#" id="forgotBack">Вернуться ко входу</a>
-      </p>
-    </div>
-  `);
-
-  $("forgotBack")?.addEventListener("click", event => {
-    event.preventDefault();
-    showAuth("login");
-  });
-
-  const sendCode = async () => {
-    const email = $("forgotEmail")?.value.trim() || "";
-    const error = $("forgotError");
-    const button = $("forgotSend");
-
-    if (button?.disabled) return;
-
-    if (!email) {
-      error.textContent = "Введи email.";
-      return;
+    if (error.status === 401) {
+      currentUser = null;
+      updateProfile();
+      return false;
     }
 
-    button.disabled = true;
-    button.textContent = "Отправка...";
-    error.textContent = "";
-
-    try {
-      await api("/api/auth/forgot-password", {
-        method: "POST",
-        body: JSON.stringify({ email })
-      });
-
-      showResetCode(email);
-
-    } catch (err) {
-      error.textContent = err.message;
-      button.disabled = false;
-      button.textContent = "Отправить код";
+    if (error.status === 403) {
+      currentUser = null;
+      updateProfile();
+      toast(error.message);
+      return false;
     }
-  };
 
-  $("forgotSend")?.addEventListener("click", sendCode);
-
-  $("forgotEmail")?.addEventListener("keydown", event => {
-    if (event.key === "Enter") sendCode();
-  });
+    return "unavailable";
+  }
 }
 
-
-// ==========================================
-// PASSWORD RECOVERY — ШАГ 2
-// ПРОВЕРКА КОДА
-// ==========================================
-
-function showResetCode(email) {
-  showModal(`
-    <div class="auth-box">
-      <h2>Проверь почту</h2>
-      <p>Введи шестизначный код, отправленный на ${email}.</p>
-
-      <label>Код подтверждения</label>
-      <input
-        id="resetCode"
-        type="text"
-        inputmode="numeric"
-        maxlength="6"
-        placeholder="000000"
-      >
-
-      <button class="primary-button" id="resetVerify">
-        Подтвердить код
-      </button>
-
-      <p id="resetCodeError" class="error-text"></p>
-
-      <p class="auth-switch">
-        <a href="#" id="resetCodeBack">Назад</a>
-      </p>
-    </div>
-  `);
-
-  $("resetCodeBack")?.addEventListener("click", event => {
-    event.preventDefault();
-    showForgotPassword();
-  });
-
-  const verifyCode = async () => {
-    const code = $("resetCode")?.value.trim() || "";
-    const error = $("resetCodeError");
-    const button = $("resetVerify");
-
-    if (button?.disabled) return;
-
-    if (!/^\d{6}$/.test(code)) {
-      error.textContent = "Введи шестизначный код.";
-      return;
-    }
-
-    button.disabled = true;
-    button.textContent = "Проверка...";
-    error.textContent = "";
-
-    try {
-      await api("/api/auth/verify-reset-code", {
-        method: "POST",
-        body: JSON.stringify({
-          email,
-          code
-        })
-      });
-
-      showNewPassword(email, code);
-
-    } catch (err) {
-      error.textContent = err.message;
-      button.disabled = false;
-      button.textContent = "Подтвердить код";
-    }
-  };
-
-  $("resetVerify")?.addEventListener("click", verifyCode);
-
-  $("resetCode")?.addEventListener("keydown", event => {
-    if (event.key === "Enter") verifyCode();
-  });
-}
-
-
-// ==========================================
-// PASSWORD RECOVERY — ШАГ 3
-// НОВЫЙ ПАРОЛЬ
-// ==========================================
-
-function showNewPassword(email, code) {
-  showModal(`
-    <div class="auth-box">
-      <h2>Новый пароль</h2>
-      <p>Придумай новый пароль для своего аккаунта.</p>
-
-      <label>Новый пароль</label>
-      <input
-        id="newPassword"
-        type="password"
-        placeholder="Минимум 8 символов"
-      >
-
-      <label>Повтори новый пароль</label>
-      <input
-        id="newPasswordRepeat"
-        type="password"
-        placeholder="Повтори пароль"
-      >
-
-      <button class="primary-button" id="saveNewPassword">
-        Сохранить новый пароль
-      </button>
-
-      <p id="newPasswordError" class="error-text"></p>
-    </div>
-  `);
-
-  const savePassword = async () => {
-    const password = $("newPassword")?.value || "";
-    const passwordRepeat = $("newPasswordRepeat")?.value || "";
-
-    const error = $("newPasswordError");
-    const button = $("saveNewPassword");
-
-    if (button?.disabled) return;
-
-    if (password.length < 8 || password.length > 128) {
-      error.textContent = "Пароль должен содержать от 8 до 128 символов.";
-      return;
-    }
-
-    if (password !== passwordRepeat) {
-      error.textContent = "Пароли не совпадают.";
-      return;
-    }
-
-    button.disabled = true;
-    button.textContent = "Сохранение...";
-    error.textContent = "";
-
-    try {
-      await api("/api/auth/reset-password", {
-        method: "POST",
-        body: JSON.stringify({
-          email,
-          code,
-          password,
-          passwordRepeat
-        })
-      });
-
-      toast("Пароль успешно изменён!");
-
-      showAuth("login");
-
-    } catch (err) {
-      error.textContent = err.message;
-      button.disabled = false;
-      button.textContent = "Сохранить новый пароль";
-    }
-  };
-
-  $("saveNewPassword")?.addEventListener("click", savePassword);
-
-  ["newPassword", "newPasswordRepeat"].forEach(id => {
-    $(id)?.addEventListener("keydown", event => {
-      if (event.key === "Enter") savePassword();
+async function logout() {
+  try {
+    await api("/api/auth/logout", {
+      method: "POST"
     });
-  });
-}
 
+  } catch (error) {
+    console.error(error);
+  }
+
+  clearSelectedFiles();
+
+  currentUser = null;
+  usageData = null;
+  currentChatId = null;
+
+  updateProfile();
+  showAuth("login");
+}
 
 /* =========================================
    ПРОФИЛЬ И OWNER
@@ -1255,7 +1050,7 @@ function installDragAndDrop() {
   }
 
   function showOverlay() {
-    if (currentPage !== "chat" || imageMode) return;
+    if (currentPage !== "chat") return;
 
     overlay.classList.add("active");
     overlay.setAttribute("aria-hidden", "false");
@@ -1282,7 +1077,7 @@ function installDragAndDrop() {
 
     if (event.dataTransfer) {
       event.dataTransfer.dropEffect =
-        currentPage === "chat" && !imageMode ? "copy" : "none";
+        currentPage === "chat" ? "copy" : "none";
     }
 
     showOverlay();
@@ -1311,11 +1106,6 @@ function installDragAndDrop() {
 
     if (currentPage !== "chat") {
       toast("Перетащи файлы в окно чата.");
-      return;
-    }
-
-    if (imageMode) {
-      toast("Сначала выключи режим генерации изображения.");
       return;
     }
 
@@ -1667,29 +1457,14 @@ async function openChat(id) {
   }
 }
 
-
 /* =========================================
    ОТПРАВКА СООБЩЕНИЙ
    ========================================= */
-
-// Определяем, просит ли пользователь создать изображение
-function isImageGenerationRequest(message) {
-  const text = String(message || "").trim().toLowerCase();
-
-  if (!text) return false;
-
-  return (
-    /\b(создай|сгенерируй|нарисуй|изобрази)\b/i.test(text) ||
-    /\bсделай\b.{0,40}\b(картинк|изображен)/i.test(text) ||
-    /\b(create|generate|draw|make)\b.{0,60}\b(image|picture|illustration|artwork)\b/i.test(text)
-  );
-}
 
 function setSendingState(value) {
   isSending = value;
 
   const sendButton = $("sendButton");
-
   if (sendButton) sendButton.disabled = value;
 }
 
@@ -1710,21 +1485,27 @@ function createLoadingMessage(text = "Pinsk думает...") {
   return loading;
 }
 
+function isImageGenerationRequest(value) {
+  const text = String(value || "").trim().toLowerCase();
+  if (!text) return false;
+
+  const ru = /\b(нарисуй|изобрази|сгенерируй|создай|сделай|нарисовать|сгенерировать)\b[\s\S]{0,100}\b(картин\w*|изображен\w*|иллюстрац\w*|рисунок\w*|арт\w*|фото\w*|обложк\w*|постер\w*)\b/i;
+  const ruReverse = /\b(картин\w*|изображен\w*|иллюстрац\w*|рисунок\w*|арт\w*|обложк\w*|постер\w*)\b[\s\S]{0,70}\b(нарисуй|изобрази|сгенерируй|создай|сделай)\b/i;
+  const en = /\b(draw|generate|create|make|paint|illustrate)\b[\s\S]{0,100}\b(image|picture|illustration|artwork|poster|cover|wallpaper|logo)\b/i;
+  const enReverse = /\b(image|picture|illustration|artwork|poster|cover|wallpaper|logo)\b[\s\S]{0,70}\b(draw|generate|create|make|paint|illustrate)\b/i;
+
+  return ru.test(text) || ruReverse.test(text) || en.test(text) || enReverse.test(text);
+}
+
 async function sendMessage(value, options = {}) {
   if (!currentUser) return showAuth("login");
   if (isSending) return;
 
   const message = String(value || "").trim();
   const files = [...selectedFiles];
+  const generateImage = !files.length && isImageGenerationRequest(message);
 
   if (!message && !files.length) return;
-
-  // Автоматически определяем запрос на создание изображения.
-  // При наличии файлов отправляем запрос в обычный чат для анализа.
-  const generateImage =
-    !options.voiceSession &&
-    !files.length &&
-    isImageGenerationRequest(message);
 
   setSendingState(true);
 
@@ -1742,36 +1523,23 @@ async function sendMessage(value, options = {}) {
 
   if ($("prompt")) $("prompt").value = "";
 
-  const loading = options.voiceSession
-    ? null
-    : createLoadingMessage(
-        generateImage
-          ? "Pinsk создаёт изображение..."
-          : "Pinsk думает..."
-      );
+  const loading = options.voiceSession ? null : createLoadingMessage(
+    generateImage ? "Pinsk создаёт изображение..." : "Pinsk думает..."
+  );
 
   try {
     if (generateImage) {
       const data = await api("/api/images/generate", {
         method: "POST",
-        body: JSON.stringify({
-          prompt: message,
-          language
-        })
+        body: JSON.stringify({ prompt: message, language })
       });
 
       loading?.remove();
 
-      const image =
-        data.image ||
-        data.imageUrl ||
-        data.url ||
-        data.data?.[0]?.url ||
-        "";
+      const image = data.image || data.imageUrl || data.url ||
+        data.data?.[0]?.url || "";
 
-      const answer =
-        data.answer ||
-        data.text ||
+      const answer = data.answer || data.text ||
         "Изображение создано.";
 
       if (!image) {
@@ -1785,59 +1553,34 @@ async function sendMessage(value, options = {}) {
     } else {
       const formData = new FormData();
 
-      formData.append(
-        "message",
-        message || "Проанализируй прикреплённые файлы."
-      );
-
+      formData.append("message", message || "Проанализируй прикреплённые файлы.");
       formData.append("language", language);
-
-      formData.append(
-        "conversationId",
-        options.voiceSession
-          ? (voiceChatId || makeId())
-          : (currentChatId || makeId())
-      );
-
-      if (options.voiceSession) {
-        formData.append("voiceMode", "true");
-        formData.append("voiceLanguage", voiceLanguage);
-      }
+      formData.append("conversationId", options.voiceSession ? (voiceChatId || makeId()) : (currentChatId || makeId()));
+      if (options.voiceSession) formData.append("voiceMode", "true");
+      if (options.voiceSession) formData.append("voiceLanguage", voiceLanguage);
 
       files.forEach(file => {
         formData.append("files", file, file.name);
       });
 
       let data;
-
       if (options.voiceSession) {
         const voiceRequestController = new AbortController();
-
-        const voiceRequestTimer = window.setTimeout(
-          () => voiceRequestController.abort(),
-          90000
-        );
-
+        const voiceRequestTimer = window.setTimeout(() => voiceRequestController.abort(), 90000);
         try {
           data = await api("/api/chat", {
             method: "POST",
             body: formData,
             signal: voiceRequestController.signal
           });
-
         } catch (requestError) {
           if (requestError.name === "AbortError") {
-            throw new Error(
-              "Pinsk не получил ответ от ИИ за 90 секунд. Попробуй сказать ещё раз."
-            );
+            throw new Error("Pinsk не получил ответ от ИИ за 90 секунд. Попробуй сказать ещё раз.");
           }
-
           throw requestError;
-
         } finally {
           window.clearTimeout(voiceRequestTimer);
         }
-
       } else {
         data = await api("/api/chat", {
           method: "POST",
@@ -1845,75 +1588,47 @@ async function sendMessage(value, options = {}) {
         });
       }
 
-      if (options.voiceSession) {
-        voiceChatId = data.conversationId || voiceChatId;
-      } else {
-        currentChatId = data.conversationId || currentChatId;
-      }
+      if (options.voiceSession) voiceChatId = data.conversationId || voiceChatId;
+      else currentChatId = data.conversationId || currentChatId;
 
       loading?.remove();
 
       const answer = data.answer || "Нет ответа.";
 
       if (options.voiceSession) {
-        if (options.speak) {
-          await speakAnswer(answer);
-        }
+        if (options.speak) await speakAnswer(answer);
       } else {
         renderMessage("assistant", answer);
-
-        if (options.speak) {
-          speakAnswer(answer);
-        }
+        if (options.speak) speakAnswer(answer);
       }
 
       await loadUsage();
-
-      if (!options.voiceSession) {
-        await loadHistory();
-      }
+      if (!options.voiceSession) await loadHistory();
     }
 
-    if (files.length) {
-      clearSelectedFiles();
-    }
+    if (files.length) clearSelectedFiles();
 
   } catch (error) {
     loading?.remove();
-
     if (options.voiceSession) {
-      setVoiceStatus(
-        "Ошибка голосового ответа: " + error.message,
-        "error"
-      );
+      setVoiceStatus("Ошибка голосового ответа: " + error.message, "error");
     } else {
       renderMessage(
         "assistant",
         "Не удалось выполнить запрос: " + error.message
       );
     }
-
     toast(error.message);
 
   } finally {
     setSendingState(false);
-
     if (options.voiceSession) {
       voiceBusy = false;
-
       const interruptedText = voicePendingUtterance;
       voicePendingUtterance = "";
-
       if (interruptedText && voiceActive) {
         voiceBusy = true;
-
-        Promise.resolve().then(() =>
-          sendMessage(interruptedText, {
-            speak: true,
-            voiceSession: true
-          })
-        );
-
+        Promise.resolve().then(() => sendMessage(interruptedText, { speak: true, voiceSession: true }));
       } else if (voiceActive) {
         startVoiceRecognition();
       }
@@ -1921,119 +1636,47 @@ async function sendMessage(value, options = {}) {
   }
 }
 
-
-
 /* =========================================
    ГЕНЕРАЦИЯ ИЗОБРАЖЕНИЙ
    ========================================= */
 
-// Отдельная кнопка генерации больше не создаётся.
-// Pinsk автоматически определяет запросы на создание
-// изображений внутри sendMessage().
-
-
-function installImageModeButton() {
+function installComposerControls() {
   const form = $("chatForm");
   if (!form) return;
-
-  let button = $("imageModeButton");
-
-  if (!button) {
-    button = document.createElement("button");
-    button.type = "button";
-    button.id = "imageModeButton";
-    button.className = "pinsk-image-mode";
-
-    button.addEventListener("click", () => {
-      imageMode = !imageMode;
-
-      button.classList.toggle("active", imageMode);
-      button.textContent = imageMode
-        ? "✕ Режим изображения"
-        : "🎨 Создать изображение";
-
-      if (imageMode) {
-        if (selectedFiles.length) clearSelectedFiles();
-
-        toast("Режим генерации включён. Опиши изображение.");
-
-        if ($("prompt")) {
-          $("prompt").placeholder =
-            "Опиши изображение, которое нужно создать...";
-          $("prompt").focus();
-        }
-      } else {
-        if ($("prompt")) {
-          $("prompt").placeholder = "Спроси что-нибудь...";
-        }
-
-        toast("Обычный режим чата.");
-      }
-    });
-  }
-
-  button.textContent = imageMode
-    ? "✕ Режим изображения"
-    : "🎨 Создать изображение";
-
-  button.classList.toggle("active", imageMode);
-  button.title = "Переключить режим генерации изображений";
 
   const attachButton = $("attachButton");
   const reasoningButton = $("reasoningButton");
   const voiceButton = $("voiceButton");
+  const sendButton = $("sendButton");
+  const composerTools = form.querySelector(".composer-tools");
+  const composerLeft = form.querySelector(".composer-left");
 
-  const controlsParent =
-    reasoningButton?.parentElement ||
-    attachButton?.parentElement ||
-    form;
-
-  let layout = controlsParent.querySelector(
-    ":scope > .composer-control-layout"
-  );
-
-  if (!layout) {
-    layout = document.createElement("div");
-    layout.className = "composer-control-layout";
-    controlsParent.insertBefore(layout, controlsParent.firstChild);
+  if (attachButton) {
+    attachButton.innerHTML = '<span class="paperclip-icon" aria-hidden="true">📎</span>';
+    attachButton.title = "Прикрепить файл";
+    attachButton.setAttribute("aria-label", "Прикрепить файл");
+    attachButton.classList.add("paperclip-button");
   }
 
-  let firstRow = layout.querySelector(".composer-control-row-top");
-
-  if (!firstRow) {
-    firstRow = document.createElement("div");
-    firstRow.className =
-      "composer-control-row composer-control-row-top";
-    firstRow.setAttribute("aria-label", "Основные инструменты");
-    layout.appendChild(firstRow);
+  if (reasoningButton) {
+    reasoningButton.title = "Включить или выключить глубокое размышление";
+    reasoningButton.classList.add("reasoning-compact");
   }
 
-  let secondRow = layout.querySelector(".composer-control-row-bottom");
-
-  if (!secondRow) {
-    secondRow = document.createElement("div");
-    secondRow.className =
-      "composer-control-row composer-control-row-bottom";
-    secondRow.setAttribute("aria-label", "Режимы изображения и голоса");
-    layout.appendChild(secondRow);
+  if (voiceButton && composerTools) {
+    voiceButton.textContent = "🎙";
+    voiceButton.title = "Голосовой ввод";
+    voiceButton.setAttribute("aria-label", "Голосовой ввод");
+    voiceButton.classList.add("composer-mic-button");
+    if (sendButton && voiceButton.parentElement !== composerTools) {
+      composerTools.insertBefore(voiceButton, sendButton);
+    }
   }
 
-  if (attachButton && !firstRow.contains(attachButton)) {
-    firstRow.appendChild(attachButton);
-  }
-
-  if (reasoningButton && !firstRow.contains(reasoningButton)) {
-    firstRow.appendChild(reasoningButton);
-  }
-
-  if (voiceButton && !secondRow.contains(voiceButton)) {
-    secondRow.appendChild(voiceButton);
-  }
-
-  if (!secondRow.contains(button)) {
-    secondRow.appendChild(button);
-  }
+  if (composerLeft) composerLeft.classList.add("composer-left-compact");
+  if (composerTools) composerTools.classList.add("composer-tools-compact");
 }
+
 
 /* =========================================
    СТРАНИЦЫ
@@ -2105,14 +1748,14 @@ function renderPageContent(page) {
 
     if (welcome) welcome.style.display = currentChatId ? "none" : "";
     if (messages) messages.style.display = "flex";
-    if (composer) composer.style.setProperty("display", "block", "important");
+    if (composer) composer.style.display = "";
 
     return;
   }
 
   if (welcome) welcome.style.display = "none";
   if (messages) messages.style.display = "none";
-  if (composer) composer.style.setProperty("display", "none", "important");
+  if (composer) composer.style.display = "none";
 
   view.style.display = "block";
 
@@ -3521,39 +3164,23 @@ function stopVoice() {
   setVoiceStatus("Разговор остановлен. Нажми «Начать разговор», чтобы продолжить.", "idle");
 }
 
-
-/* =========================================
-   КНОПКА ГОЛОСОВОГО ВВОДА
-   ========================================= */
-
 function installVoiceButton() {
   const form = $("chatForm");
   const prompt = $("prompt");
 
-  if (!form || !prompt) return;
-
-  // Убираем старую кнопку, если она уже существует.
-  const oldButton = $("voiceButton");
-
-  if (oldButton) {
-    oldButton.remove();
-  }
+  if (!form || !prompt || $("voiceButton")) return;
 
   const button = document.createElement("button");
-
   button.type = "button";
   button.id = "voiceButton";
   button.className = "voice-inline-button";
-  button.title = "Голосовой ввод";
-  button.setAttribute("aria-label", "Голосовой ввод");
-  button.textContent = "🎙";
+  button.title = "Голосовой режим";
+  button.setAttribute("aria-label", "Голосовой режим");
+  button.textContent = "🎙 Голосовой режим";
 
   button.addEventListener("click", () => {
-    if (recognition) {
-      stopInlineVoice();
-    } else {
-      startInlineVoice();
-    }
+    if (recognition) stopInlineVoice();
+    else startInlineVoice();
   });
 
   const sendButton = $("sendButton");
@@ -3655,65 +3282,12 @@ function initEvents() {
   });
 
   $("attachButton")?.addEventListener("click", () => {
-    if (imageMode) {
-      toast("В режиме генерации изображения вложения отключены.");
-      return;
-    }
-
     $("fileInput")?.click();
   });
 
   $("fileInput")?.addEventListener("change", event => {
     addSelectedFiles(event.target.files);
   });
-   
-  // Вставка скриншотов через Ctrl+V
-  if (!document.documentElement.dataset.pinskPasteBound) {
-    document.documentElement.dataset.pinskPasteBound = "true";
-
-    document.addEventListener("paste", event => {
-      if (currentPage !== "chat" || imageMode) return;
-
-      const prompt = $("prompt");
-
-      // Обрабатываем вставку в поле сообщения.
-      if (event.target !== prompt) return;
-
-      const items = Array.from(
-        event.clipboardData?.items || []
-      );
-
-      const images = items
-        .filter(item =>
-          item.kind === "file" &&
-          /^image\/(png|jpeg|webp|gif)$/i.test(item.type)
-        )
-        .map(item => item.getAsFile())
-        .filter(Boolean);
-
-      if (!images.length) return;
-
-      event.preventDefault();
-
-      const files = images.map((file, index) => {
-        const extension = file.type.split("/")[1] || "png";
-
-        return new File(
-          [file],
-          `pinsk-screenshot-${Date.now()}-${index + 1}.${extension}`,
-          {
-            type: file.type,
-            lastModified: Date.now()
-          }
-        );
-      });
-
-      addSelectedFiles(files);
-
-      toast("Скриншот добавлен во вложения.");
-    });
-  }
-
 
   $("mobileMenu")?.addEventListener("click", () => {
     $("sidebar")?.classList.toggle("open");
@@ -4837,7 +4411,6 @@ function installPinskUiFixes() {
   updateScrollToBottomButton();
 }
 
-
 /* =========================================
    ЗАПУСК
    ========================================= */
@@ -4848,18 +4421,13 @@ async function init() {
   installPinskUiFixes();
   installUITranslations();
 
-  // Drag & Drop и навигация.
+  // Создаём единственный экран Drag & Drop.
   installDragAndDrop();
   installStudioNavigation();
 
-  // События и голосовой ввод.
   initEvents();
   installVoiceButton();
-
-  // Удаляем старую кнопку генерации изображения.
-  // Генерация теперь определяется автоматически в sendMessage().
-  installImageModeButton();
-
+  installComposerControls();
   renderAttachmentPreview();
   updateProfile();
 
