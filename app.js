@@ -1667,18 +1667,30 @@ async function openChat(id) {
   }
 }
 
+
 /* =========================================
    ОТПРАВКА СООБЩЕНИЙ
    ========================================= */
+
+// Определяем, просит ли пользователь создать изображение
+function isImageGenerationRequest(message) {
+  const text = String(message || "").trim().toLowerCase();
+
+  if (!text) return false;
+
+  return (
+    /\b(создай|сгенерируй|нарисуй|изобрази)\b/i.test(text) ||
+    /\bсделай\b.{0,40}\b(картинк|изображен)/i.test(text) ||
+    /\b(create|generate|draw|make)\b.{0,60}\b(image|picture|illustration|artwork)\b/i.test(text)
+  );
+}
 
 function setSendingState(value) {
   isSending = value;
 
   const sendButton = $("sendButton");
-  const imageButton = $("imageModeButton");
 
   if (sendButton) sendButton.disabled = value;
-  if (imageButton) imageButton.disabled = value;
 }
 
 function createLoadingMessage(text = "Pinsk думает...") {
@@ -1707,15 +1719,12 @@ async function sendMessage(value, options = {}) {
 
   if (!message && !files.length) return;
 
-  if (imageMode && files.length) {
-    toast("Для генерации изображения сначала убери вложения.");
-    return;
-  }
-
-  if (imageMode && !message) {
-    toast("Опиши изображение, которое нужно создать.");
-    return;
-  }
+  // Автоматически определяем запрос на создание изображения.
+  // При наличии файлов отправляем запрос в обычный чат для анализа.
+  const generateImage =
+    !options.voiceSession &&
+    !files.length &&
+    isImageGenerationRequest(message);
 
   setSendingState(true);
 
@@ -1733,23 +1742,36 @@ async function sendMessage(value, options = {}) {
 
   if ($("prompt")) $("prompt").value = "";
 
-  const loading = options.voiceSession ? null : createLoadingMessage(
-    imageMode ? "Pinsk создаёт изображение..." : "Pinsk думает..."
-  );
+  const loading = options.voiceSession
+    ? null
+    : createLoadingMessage(
+        generateImage
+          ? "Pinsk создаёт изображение..."
+          : "Pinsk думает..."
+      );
 
   try {
-    if (imageMode) {
+    if (generateImage) {
       const data = await api("/api/images/generate", {
         method: "POST",
-        body: JSON.stringify({ prompt: message, language })
+        body: JSON.stringify({
+          prompt: message,
+          language
+        })
       });
 
       loading?.remove();
 
-      const image = data.image || data.imageUrl || data.url ||
-        data.data?.[0]?.url || "";
+      const image =
+        data.image ||
+        data.imageUrl ||
+        data.url ||
+        data.data?.[0]?.url ||
+        "";
 
-      const answer = data.answer || data.text ||
+      const answer =
+        data.answer ||
+        data.text ||
         "Изображение создано.";
 
       if (!image) {
@@ -1763,34 +1785,59 @@ async function sendMessage(value, options = {}) {
     } else {
       const formData = new FormData();
 
-      formData.append("message", message || "Проанализируй прикреплённые файлы.");
+      formData.append(
+        "message",
+        message || "Проанализируй прикреплённые файлы."
+      );
+
       formData.append("language", language);
-      formData.append("conversationId", options.voiceSession ? (voiceChatId || makeId()) : (currentChatId || makeId()));
-      if (options.voiceSession) formData.append("voiceMode", "true");
-      if (options.voiceSession) formData.append("voiceLanguage", voiceLanguage);
+
+      formData.append(
+        "conversationId",
+        options.voiceSession
+          ? (voiceChatId || makeId())
+          : (currentChatId || makeId())
+      );
+
+      if (options.voiceSession) {
+        formData.append("voiceMode", "true");
+        formData.append("voiceLanguage", voiceLanguage);
+      }
 
       files.forEach(file => {
         formData.append("files", file, file.name);
       });
 
       let data;
+
       if (options.voiceSession) {
         const voiceRequestController = new AbortController();
-        const voiceRequestTimer = window.setTimeout(() => voiceRequestController.abort(), 90000);
+
+        const voiceRequestTimer = window.setTimeout(
+          () => voiceRequestController.abort(),
+          90000
+        );
+
         try {
           data = await api("/api/chat", {
             method: "POST",
             body: formData,
             signal: voiceRequestController.signal
           });
+
         } catch (requestError) {
           if (requestError.name === "AbortError") {
-            throw new Error("Pinsk не получил ответ от ИИ за 90 секунд. Попробуй сказать ещё раз.");
+            throw new Error(
+              "Pinsk не получил ответ от ИИ за 90 секунд. Попробуй сказать ещё раз."
+            );
           }
+
           throw requestError;
+
         } finally {
           window.clearTimeout(voiceRequestTimer);
         }
+
       } else {
         data = await api("/api/chat", {
           method: "POST",
@@ -1798,47 +1845,75 @@ async function sendMessage(value, options = {}) {
         });
       }
 
-      if (options.voiceSession) voiceChatId = data.conversationId || voiceChatId;
-      else currentChatId = data.conversationId || currentChatId;
+      if (options.voiceSession) {
+        voiceChatId = data.conversationId || voiceChatId;
+      } else {
+        currentChatId = data.conversationId || currentChatId;
+      }
 
       loading?.remove();
 
       const answer = data.answer || "Нет ответа.";
 
       if (options.voiceSession) {
-        if (options.speak) await speakAnswer(answer);
+        if (options.speak) {
+          await speakAnswer(answer);
+        }
       } else {
         renderMessage("assistant", answer);
-        if (options.speak) speakAnswer(answer);
+
+        if (options.speak) {
+          speakAnswer(answer);
+        }
       }
 
       await loadUsage();
-      if (!options.voiceSession) await loadHistory();
+
+      if (!options.voiceSession) {
+        await loadHistory();
+      }
     }
 
-    if (files.length) clearSelectedFiles();
+    if (files.length) {
+      clearSelectedFiles();
+    }
 
   } catch (error) {
     loading?.remove();
+
     if (options.voiceSession) {
-      setVoiceStatus("Ошибка голосового ответа: " + error.message, "error");
+      setVoiceStatus(
+        "Ошибка голосового ответа: " + error.message,
+        "error"
+      );
     } else {
       renderMessage(
         "assistant",
         "Не удалось выполнить запрос: " + error.message
       );
     }
+
     toast(error.message);
 
   } finally {
     setSendingState(false);
+
     if (options.voiceSession) {
       voiceBusy = false;
+
       const interruptedText = voicePendingUtterance;
       voicePendingUtterance = "";
+
       if (interruptedText && voiceActive) {
         voiceBusy = true;
-        Promise.resolve().then(() => sendMessage(interruptedText, { speak: true, voiceSession: true }));
+
+        Promise.resolve().then(() =>
+          sendMessage(interruptedText, {
+            speak: true,
+            voiceSession: true
+          })
+        );
+
       } else if (voiceActive) {
         startVoiceRecognition();
       }
@@ -1846,82 +1921,50 @@ async function sendMessage(value, options = {}) {
   }
 }
 
+
+
 /* =========================================
    ГЕНЕРАЦИЯ ИЗОБРАЖЕНИЙ
    ========================================= */
 
+// Отдельная кнопка генерации больше не создаётся.
+// Pinsk автоматически определяет запросы на создание
+// изображений внутри sendMessage().
+
 function installImageModeButton() {
+  const button = $("imageModeButton");
+
+  if (button) {
+    button.remove();
+  }
+
   const form = $("chatForm");
-  if (!form || $("imageModeButton")) return;
 
-  const button = document.createElement("button");
+  if (form) {
+    const oldLayout = form.querySelector(".composer-control-layout");
 
-  button.type = "button";
-  button.id = "imageModeButton";
-  button.className = "pinsk-image-mode";
-  button.textContent = "🎨 Создать изображение";
-  button.title = "Переключить режим генерации изображений";
+    if (oldLayout) {
+      const attachButton = $("attachButton");
+      const reasoningButton = $("reasoningButton");
+      const voiceButton = $("voiceButton");
 
-  button.addEventListener("click", () => {
-    imageMode = !imageMode;
+      // Возвращаем существующие кнопки в исходную структуру.
+      if (attachButton) oldLayout.parentElement.insertBefore(attachButton, oldLayout);
+      if (reasoningButton) oldLayout.parentElement.insertBefore(reasoningButton, oldLayout);
+      if (voiceButton) oldLayout.parentElement.insertBefore(voiceButton, oldLayout);
 
-    button.classList.toggle("active", imageMode);
-    button.textContent = imageMode
-      ? "✕ Режим изображения"
-      : "🎨 Создать изображение";
-
-    if (imageMode) {
-      if (selectedFiles.length) clearSelectedFiles();
-
-      toast("Режим генерации включён. Опиши изображение.");
-
-      if ($("prompt")) {
-        $("prompt").placeholder = "Опиши изображение, которое нужно создать...";
-        $("prompt").focus();
-      }
-    } else {
-      if ($("prompt")) {
-        $("prompt").placeholder = "Спроси что-нибудь...";
-      }
-
-      toast("Обычный режим чата.");
+      oldLayout.remove();
     }
-  });
+  }
 
-  const attachButton = $("attachButton");
-  const reasoningButton = $("reasoningButton");
-  const voiceButton = $("voiceButton");
-  const controlsParent = reasoningButton?.parentElement || attachButton?.parentElement || form;
+  // Отключаем старый режим изображения.
+  imageMode = false;
 
-  // Две ровные строки: вложения + глубокое мышление; голос + изображение.
-  // Режим изображения находится непосредственно под глубоким мышлением.
-  if (controlsParent) {
-    let layout = controlsParent.querySelector(":scope > .composer-control-layout");
-    if (!layout) {
-      layout = document.createElement("div");
-      layout.className = "composer-control-layout";
-
-      const firstRow = document.createElement("div");
-      firstRow.className = "composer-control-row composer-control-row-top";
-      firstRow.setAttribute("aria-label", "Основные инструменты");
-
-      const secondRow = document.createElement("div");
-      secondRow.className = "composer-control-row composer-control-row-bottom";
-      secondRow.setAttribute("aria-label", "Режимы изображения и голоса");
-
-      layout.append(firstRow, secondRow);
-      controlsParent.insertBefore(layout, controlsParent.firstChild);
-
-      if (attachButton) firstRow.appendChild(attachButton);
-      if (reasoningButton) firstRow.appendChild(reasoningButton);
-      if (voiceButton) secondRow.appendChild(voiceButton);
-      secondRow.appendChild(button);
-    }
-  } else {
-    form.appendChild(button);
-    if (voiceButton) button.insertAdjacentElement("beforebegin", voiceButton);
+  if ($("prompt")) {
+    $("prompt").placeholder = "Спроси что-нибудь...";
   }
 }
+
 
 /* =========================================
    СТРАНИЦЫ
@@ -3409,23 +3452,39 @@ function stopVoice() {
   setVoiceStatus("Разговор остановлен. Нажми «Начать разговор», чтобы продолжить.", "idle");
 }
 
+
+/* =========================================
+   КНОПКА ГОЛОСОВОГО ВВОДА
+   ========================================= */
+
 function installVoiceButton() {
   const form = $("chatForm");
   const prompt = $("prompt");
 
-  if (!form || !prompt || $("voiceButton")) return;
+  if (!form || !prompt) return;
+
+  // Убираем старую кнопку, если она уже существует.
+  const oldButton = $("voiceButton");
+
+  if (oldButton) {
+    oldButton.remove();
+  }
 
   const button = document.createElement("button");
+
   button.type = "button";
   button.id = "voiceButton";
   button.className = "voice-inline-button";
-  button.title = "Голосовой режим";
-  button.setAttribute("aria-label", "Голосовой режим");
-  button.textContent = "🎙 Голосовой режим";
+  button.title = "Голосовой ввод";
+  button.setAttribute("aria-label", "Голосовой ввод");
+  button.textContent = "🎙";
 
   button.addEventListener("click", () => {
-    if (recognition) stopInlineVoice();
-    else startInlineVoice();
+    if (recognition) {
+      stopInlineVoice();
+    } else {
+      startInlineVoice();
+    }
   });
 
   const sendButton = $("sendButton");
@@ -4661,6 +4720,7 @@ function installPinskUiFixes() {
   updateScrollToBottomButton();
 }
 
+
 /* =========================================
    ЗАПУСК
    ========================================= */
@@ -4671,13 +4731,18 @@ async function init() {
   installPinskUiFixes();
   installUITranslations();
 
-  // Создаём единственный экран Drag & Drop.
+  // Drag & Drop и навигация.
   installDragAndDrop();
   installStudioNavigation();
 
+  // События и голосовой ввод.
   initEvents();
   installVoiceButton();
+
+  // Удаляем старую кнопку генерации изображения.
+  // Генерация теперь определяется автоматически в sendMessage().
   installImageModeButton();
+
   renderAttachmentPreview();
   updateProfile();
 
