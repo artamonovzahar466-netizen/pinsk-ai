@@ -1931,40 +1931,109 @@ async function sendMessage(value, options = {}) {
 // Pinsk автоматически определяет запросы на создание
 // изображений внутри sendMessage().
 
+
 function installImageModeButton() {
-  const button = $("imageModeButton");
-
-  if (button) {
-    button.remove();
-  }
-
   const form = $("chatForm");
+  if (!form) return;
 
-  if (form) {
-    const oldLayout = form.querySelector(".composer-control-layout");
+  let button = $("imageModeButton");
 
-    if (oldLayout) {
-      const attachButton = $("attachButton");
-      const reasoningButton = $("reasoningButton");
-      const voiceButton = $("voiceButton");
+  if (!button) {
+    button = document.createElement("button");
+    button.type = "button";
+    button.id = "imageModeButton";
+    button.className = "pinsk-image-mode";
 
-      // Возвращаем существующие кнопки в исходную структуру.
-      if (attachButton) oldLayout.parentElement.insertBefore(attachButton, oldLayout);
-      if (reasoningButton) oldLayout.parentElement.insertBefore(reasoningButton, oldLayout);
-      if (voiceButton) oldLayout.parentElement.insertBefore(voiceButton, oldLayout);
+    button.addEventListener("click", () => {
+      imageMode = !imageMode;
 
-      oldLayout.remove();
-    }
+      button.classList.toggle("active", imageMode);
+      button.textContent = imageMode
+        ? "✕ Режим изображения"
+        : "🎨 Создать изображение";
+
+      if (imageMode) {
+        if (selectedFiles.length) clearSelectedFiles();
+
+        toast("Режим генерации включён. Опиши изображение.");
+
+        if ($("prompt")) {
+          $("prompt").placeholder =
+            "Опиши изображение, которое нужно создать...";
+          $("prompt").focus();
+        }
+      } else {
+        if ($("prompt")) {
+          $("prompt").placeholder = "Спроси что-нибудь...";
+        }
+
+        toast("Обычный режим чата.");
+      }
+    });
   }
 
-  // Отключаем старый режим изображения.
-  imageMode = false;
+  button.textContent = imageMode
+    ? "✕ Режим изображения"
+    : "🎨 Создать изображение";
 
-  if ($("prompt")) {
-    $("prompt").placeholder = "Спроси что-нибудь...";
+  button.classList.toggle("active", imageMode);
+  button.title = "Переключить режим генерации изображений";
+
+  const attachButton = $("attachButton");
+  const reasoningButton = $("reasoningButton");
+  const voiceButton = $("voiceButton");
+
+  const controlsParent =
+    reasoningButton?.parentElement ||
+    attachButton?.parentElement ||
+    form;
+
+  let layout = controlsParent.querySelector(
+    ":scope > .composer-control-layout"
+  );
+
+  if (!layout) {
+    layout = document.createElement("div");
+    layout.className = "composer-control-layout";
+    controlsParent.insertBefore(layout, controlsParent.firstChild);
+  }
+
+  let firstRow = layout.querySelector(".composer-control-row-top");
+
+  if (!firstRow) {
+    firstRow = document.createElement("div");
+    firstRow.className =
+      "composer-control-row composer-control-row-top";
+    firstRow.setAttribute("aria-label", "Основные инструменты");
+    layout.appendChild(firstRow);
+  }
+
+  let secondRow = layout.querySelector(".composer-control-row-bottom");
+
+  if (!secondRow) {
+    secondRow = document.createElement("div");
+    secondRow.className =
+      "composer-control-row composer-control-row-bottom";
+    secondRow.setAttribute("aria-label", "Режимы изображения и голоса");
+    layout.appendChild(secondRow);
+  }
+
+  if (attachButton && !firstRow.contains(attachButton)) {
+    firstRow.appendChild(attachButton);
+  }
+
+  if (reasoningButton && !firstRow.contains(reasoningButton)) {
+    firstRow.appendChild(reasoningButton);
+  }
+
+  if (voiceButton && !secondRow.contains(voiceButton)) {
+    secondRow.appendChild(voiceButton);
+  }
+
+  if (!secondRow.contains(button)) {
+    secondRow.appendChild(button);
   }
 }
-
 
 /* =========================================
    СТРАНИЦЫ
