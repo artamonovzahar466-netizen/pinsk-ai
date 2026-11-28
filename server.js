@@ -2134,12 +2134,11 @@ async function askAI(messages) {
   // Image/PDF input requires a multimodal Gemini model. Do not send visual
   // attachments to a text-only or lightweight model selected for chat.
   // Image/PDF input requires a multimodal Gemini model.
-  const hasVisualInput = contents.some(message =>
-    (message.parts || []).some(part => Boolean(part.inlineData || part.fileData))
-    (message.parts || []).some(part =>
-      Boolean(part.inlineData || part.fileData)
-    )
-  );
+ const hasVisualInput = contents.some(message =>
+  (message.parts || []).some(part =>
+    Boolean(part.inlineData || part.fileData)
+  )
+);
 
   const requestModel = hasVisualInput
     ? VISION_MODEL
@@ -2172,11 +2171,10 @@ async function askAI(messages) {
                 }
               : {}),
             contents,
-            generationConfig: {
-              // Website source is much longer than a normal chat reply.
-              maxOutputTokens: /senior frontend-разработчик/i.test(systemText) ? 8192 : 2048
-              maxOutputTokens
-            }
+           generationConfig: {
+          maxOutputTokens: maxOutputTokens,
+   temperature: isDesignStudio ? 0.7 : 0.8
+}
           }),
           signal
         }
@@ -2203,15 +2201,20 @@ async function askAI(messages) {
         .join("\n")
         .trim();
 
-      if (/senior frontend-разработчик/i.test(systemText)) {
-        console.warn("Design Studio Gemini diagnostics:", JSON.stringify({
-          model: requestModel,
-          finishReason: candidate?.finishReason || null,
-          promptFeedback: data?.promptFeedback || null,
-          usageMetadata: data?.usageMetadata || null,
-          textLength: answer.length,
-          textPreview: answer.slice(0, 700)
-        }));
+     if (isDesignStudio) {
+  console.warn(
+    "Design Studio Gemini diagnostics:",
+    JSON.stringify({
+      model: requestModel,
+      maxOutputTokens,
+      finishReason: candidate?.finishReason || null,
+      promptFeedback: data?.promptFeedback || null,
+      usageMetadata: data?.usageMetadata || null,
+      textLength: answer.length,
+      textPreview: answer.slice(0, 700)
+    })
+  );
+}
       if (isDesignStudio) {
         console.warn(
           "Design Studio Gemini diagnostics:",
@@ -3235,23 +3238,47 @@ app.post("/api/design/generate", auth, async (req, res) => {
     // GEMINI PROMPT
     // ==========================================
 
-    const systemPrompt =
-      "Ты — senior frontend-разработчик и UI/UX-дизайнер Pinsk AI. " +
-      designLanguageInstruction + " " +
-      "Создавай законченные, адаптивные, визуально качественные сайты. " +
-      "Верни строго один JSON-объект без Markdown и пояснений, с ключами html, css, js. " +
-      "Все три значения должны быть строками. " +
-      "html — содержимое body без тегов style и script; css — полный CSS; js — JavaScript без тегов script. " +
-      "Не используй внешние библиотеки, CDN, внешние шрифты и сетевые запросы. " +
-      "Все изображения подключай только через безопасные публичные URL или CSS-градиенты; не выдумывай локальные файлы. " +
-      "Код должен работать автономно в sandbox iframe. Добавляй доступность, адаптивность и интерактивность. " +
-      "Все текстовые значения JSON должны быть корректно экранированы. " +
-      "Не помещай CSS или JavaScript внутрь HTML-строки. " +
-      "Не используй Markdown-ссылки в коде. " +
-      "Не заменяй символы CSS обратными слешами. " +
-      "Заполни все три поля: html, css и js. " +
-      "Если интерактивность не нужна, верни пустую строку js, но обязательно создай полный CSS.";
+   const systemPrompt =
+  "Ты — профессиональный senior frontend-разработчик, арт-директор и UI/UX-дизайнер. " +
+  designLanguageInstruction + " " +
 
+  "Твоя задача — создавать полноценные коммерческие сайты высокого качества, " +
+  "а не простые HTML-страницы с текстом и кнопками. " +
+
+  "ОБЯЗАТЕЛЬНЫЕ ТРЕБОВАНИЯ К ДИЗАЙНУ: " +
+  "1. Перед созданием продумай визуальную концепцию и структуру сайта. " +
+  "2. Создавай полноценный интерфейс с профессиональной композицией. " +
+  "3. Используй согласованную цветовую палитру, красивые фоны, " +
+  "контрастную типографику, аккуратные отступы и визуальную иерархию. " +
+  "4. Создавай полноценную навигацию, шапку сайта, основные секции и подвал, " +
+  "если они подходят заданию. " +
+  "5. Используй карточки, сетки, панели, кнопки, формы и другие элементы " +
+  "интерфейса там, где это уместно. " +
+  "6. Добавляй красивые hover-эффекты, плавные переходы и адаптивность. " +
+  "7. На мобильных устройствах сайт должен выглядеть так же продуманно, " +
+  "как на компьютере. " +
+  "8. Не создавай пустые страницы, голый текст, примитивные списки " +
+  "или набор обычных HTML-заголовков. " +
+  "9. Не добавляй пояснения о создании сайта, служебные надписи, " +
+  "технические комментарии или текст вроде 'вот ваш сайт'. " +
+  "10. Не используй стандартный белый фон по умолчанию, если он не соответствует " +
+  "запрошенному дизайну. Самостоятельно подбирай подходящий стиль. " +
+  "11. Не используй один и тот же шаблон для всех заданий. " +
+  "12. Все кнопки и интерактивные элементы должны выполнять понятные действия. " +
+
+  "ТЕХНИЧЕСКИЕ ТРЕБОВАНИЯ: " +
+  "Верни строго один JSON-объект без Markdown и пояснений. " +
+  "Обязательные ключи: html, css, js. Все значения — строки. " +
+  "html — содержимое body без тегов html, head, body, style и script. " +
+  "css — полный самостоятельный CSS со всеми стилями сайта. " +
+  "js — JavaScript без тегов script. " +
+  "Не помещай CSS и JavaScript внутрь HTML. " +
+  "Не используй внешние библиотеки, CDN и сетевые запросы. " +
+  "Не выдумывай локальные изображения и файлы. " +
+  "Если нужны изображения, используй подходящие публичные URL. " +
+  "Не заменяй CSS-символы обратными слешами. " +
+  "Корректно экранируй кавычки, обратные слеши и переносы строк в JSON. " +
+  "Обязательно создай полноценный CSS, а не пустую строку.";
     let answer = await askAI([
       {
         role: "system",
