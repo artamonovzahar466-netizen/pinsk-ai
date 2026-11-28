@@ -652,6 +652,7 @@ function showEmailVerification(email) {
   });
 }
 
+
 function showAuth(mode = "login") {
   const register = mode === "register";
 
@@ -671,6 +672,12 @@ function showAuth(mode = "login") {
       <label>Пароль</label>
       <input id="authPassword" type="password" placeholder="Пароль">
 
+      ${!register ? `
+        <p class="auth-switch">
+          <a href="#" id="forgotPassword">Забыли пароль?</a>
+        </p>
+      ` : ""}
+
       <button class="primary-button" id="authSubmit">
         ${register ? "Зарегистрироваться" : "Войти"}
       </button>
@@ -687,6 +694,12 @@ function showAuth(mode = "login") {
   $("authSwitch")?.addEventListener("click", event => {
     event.preventDefault();
     showAuth(register ? "login" : "register");
+  });
+
+  // Открываем восстановление пароля
+  $("forgotPassword")?.addEventListener("click", event => {
+    event.preventDefault();
+    showForgotPassword();
   });
 
   const submit = async () => {
@@ -711,7 +724,6 @@ function showAuth(mode = "login") {
 
     button.disabled = true;
     button.textContent = "Подождите...";
-
     error.textContent = "";
 
     try {
@@ -771,54 +783,247 @@ function showAuth(mode = "login") {
   });
 }
 
-async function checkAuth() {
-  try {
-    const data = await api("/api/auth/me");
 
-    currentUser = data.user || null;
-    updateProfile();
+// ==========================================
+// PASSWORD RECOVERY — ШАГ 1
+// ЗАПРОС КОДА
+// ==========================================
 
-    return Boolean(currentUser);
+function showForgotPassword() {
+  showModal(`
+    <div class="auth-box">
+      <h2>Восстановление пароля</h2>
+      <p>Введи email, указанный при регистрации.</p>
 
-  } catch (error) {
-    console.error("Проверка авторизации:", error);
+      <label>Email</label>
+      <input
+        id="forgotEmail"
+        type="email"
+        placeholder="example@mail.com"
+      >
 
-    if (error.status === 401) {
-      currentUser = null;
-      updateProfile();
-      return false;
+      <button class="primary-button" id="forgotSend">
+        Отправить код
+      </button>
+
+      <p id="forgotError" class="error-text"></p>
+
+      <p class="auth-switch">
+        <a href="#" id="forgotBack">Вернуться ко входу</a>
+      </p>
+    </div>
+  `);
+
+  $("forgotBack")?.addEventListener("click", event => {
+    event.preventDefault();
+    showAuth("login");
+  });
+
+  const sendCode = async () => {
+    const email = $("forgotEmail")?.value.trim() || "";
+    const error = $("forgotError");
+    const button = $("forgotSend");
+
+    if (button?.disabled) return;
+
+    if (!email) {
+      error.textContent = "Введи email.";
+      return;
     }
 
-    if (error.status === 403) {
-      currentUser = null;
-      updateProfile();
-      toast(error.message);
-      return false;
-    }
+    button.disabled = true;
+    button.textContent = "Отправка...";
+    error.textContent = "";
 
-    return "unavailable";
-  }
+    try {
+      await api("/api/auth/forgot-password", {
+        method: "POST",
+        body: JSON.stringify({ email })
+      });
+
+      showResetCode(email);
+
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+      button.textContent = "Отправить код";
+    }
+  };
+
+  $("forgotSend")?.addEventListener("click", sendCode);
+
+  $("forgotEmail")?.addEventListener("keydown", event => {
+    if (event.key === "Enter") sendCode();
+  });
 }
 
-async function logout() {
-  try {
-    await api("/api/auth/logout", {
-      method: "POST"
+
+// ==========================================
+// PASSWORD RECOVERY — ШАГ 2
+// ПРОВЕРКА КОДА
+// ==========================================
+
+function showResetCode(email) {
+  showModal(`
+    <div class="auth-box">
+      <h2>Проверь почту</h2>
+      <p>Введи шестизначный код, отправленный на ${email}.</p>
+
+      <label>Код подтверждения</label>
+      <input
+        id="resetCode"
+        type="text"
+        inputmode="numeric"
+        maxlength="6"
+        placeholder="000000"
+      >
+
+      <button class="primary-button" id="resetVerify">
+        Подтвердить код
+      </button>
+
+      <p id="resetCodeError" class="error-text"></p>
+
+      <p class="auth-switch">
+        <a href="#" id="resetCodeBack">Назад</a>
+      </p>
+    </div>
+  `);
+
+  $("resetCodeBack")?.addEventListener("click", event => {
+    event.preventDefault();
+    showForgotPassword();
+  });
+
+  const verifyCode = async () => {
+    const code = $("resetCode")?.value.trim() || "";
+    const error = $("resetCodeError");
+    const button = $("resetVerify");
+
+    if (button?.disabled) return;
+
+    if (!/^\d{6}$/.test(code)) {
+      error.textContent = "Введи шестизначный код.";
+      return;
+    }
+
+    button.disabled = true;
+    button.textContent = "Проверка...";
+    error.textContent = "";
+
+    try {
+      await api("/api/auth/verify-reset-code", {
+        method: "POST",
+        body: JSON.stringify({
+          email,
+          code
+        })
+      });
+
+      showNewPassword(email, code);
+
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+      button.textContent = "Подтвердить код";
+    }
+  };
+
+  $("resetVerify")?.addEventListener("click", verifyCode);
+
+  $("resetCode")?.addEventListener("keydown", event => {
+    if (event.key === "Enter") verifyCode();
+  });
+}
+
+
+// ==========================================
+// PASSWORD RECOVERY — ШАГ 3
+// НОВЫЙ ПАРОЛЬ
+// ==========================================
+
+function showNewPassword(email, code) {
+  showModal(`
+    <div class="auth-box">
+      <h2>Новый пароль</h2>
+      <p>Придумай новый пароль для своего аккаунта.</p>
+
+      <label>Новый пароль</label>
+      <input
+        id="newPassword"
+        type="password"
+        placeholder="Минимум 8 символов"
+      >
+
+      <label>Повтори новый пароль</label>
+      <input
+        id="newPasswordRepeat"
+        type="password"
+        placeholder="Повтори пароль"
+      >
+
+      <button class="primary-button" id="saveNewPassword">
+        Сохранить новый пароль
+      </button>
+
+      <p id="newPasswordError" class="error-text"></p>
+    </div>
+  `);
+
+  const savePassword = async () => {
+    const password = $("newPassword")?.value || "";
+    const passwordRepeat = $("newPasswordRepeat")?.value || "";
+
+    const error = $("newPasswordError");
+    const button = $("saveNewPassword");
+
+    if (button?.disabled) return;
+
+    if (password.length < 8 || password.length > 128) {
+      error.textContent = "Пароль должен содержать от 8 до 128 символов.";
+      return;
+    }
+
+    if (password !== passwordRepeat) {
+      error.textContent = "Пароли не совпадают.";
+      return;
+    }
+
+    button.disabled = true;
+    button.textContent = "Сохранение...";
+    error.textContent = "";
+
+    try {
+      await api("/api/auth/reset-password", {
+        method: "POST",
+        body: JSON.stringify({
+          email,
+          code,
+          password,
+          passwordRepeat
+        })
+      });
+
+      toast("Пароль успешно изменён!");
+
+      showAuth("login");
+
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false;
+      button.textContent = "Сохранить новый пароль";
+    }
+  };
+
+  $("saveNewPassword")?.addEventListener("click", savePassword);
+
+  ["newPassword", "newPasswordRepeat"].forEach(id => {
+    $(id)?.addEventListener("keydown", event => {
+      if (event.key === "Enter") savePassword();
     });
-
-  } catch (error) {
-    console.error(error);
-  }
-
-  clearSelectedFiles();
-
-  currentUser = null;
-  usageData = null;
-  currentChatId = null;
-
-  updateProfile();
-  showAuth("login");
+  });
 }
+
 
 /* =========================================
    ПРОФИЛЬ И OWNER
