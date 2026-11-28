@@ -73,62 +73,142 @@ pool.on("error", error => {
 });
 
 
+
 // ==========================================
-// RESEND EMAIL API
+// EMAIL SENDING — GMAIL API
 // ==========================================
 
 async function sendVerificationEmail(email, code) {
-  const apiKey = process.env.RESEND_API_KEY;
+  try {
+    const clientId = process.env.GOOGLE_CLIENT_ID;
+    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
+    const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
+    const gmailUser = process.env.GMAIL_USER;
 
-  if (!apiKey) {
-    throw new Error("RESEND_API_KEY не настроен в Render.");
-  }
+    if (!clientId || !clientSecret || !refreshToken || !gmailUser) {
+      throw new Error(
+        "Не настроены GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN или GMAIL_USER."
+      );
+    }
 
-  const from = process.env.RESEND_FROM ||
-    "Pinsk AI <onboarding@resend.dev>";
-
-  const html = `
-    <div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;color:#222">
-      <h2 style="text-align:center">Pinsk AI</h2>
-      <p>Для подтверждения электронной почты введи этот код:</p>
-      <div style="font-size:34px;font-weight:bold;letter-spacing:9px;text-align:center;padding:22px;background:#f2f4f8;border-radius:12px">
-        ${code}
-      </div>
-      <p>Код действует <b>10 минут</b>.</p>
-      <p style="color:#777;font-size:13px">Если ты не регистрировался в Pinsk AI, проигнорируй это письмо.</p>
-    </div>
-  `;
-
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      from,
-      to: [email],
-      subject: "Код подтверждения Pinsk AI",
-      text:
-        `Твой код подтверждения Pinsk AI: ${code}\n\n` +
-        "Код действует 10 минут.\n" +
-        "Если ты не регистрировался в Pinsk AI, просто проигнорируй это письмо.",
-      html
-    }),
-    signal: AbortSignal.timeout(20000)
-  });
-
-  const result = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    throw new Error(
-      result.message || result.error || `Resend HTTP ${response.status}`
+    // Получаем OAuth-токен Gmail
+    const tokenResponse = await fetch(
+      "https://oauth2.googleapis.com/token",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded"
+        },
+        body: new URLSearchParams({
+          client_id: clientId,
+          client_secret: clientSecret,
+          refresh_token: refreshToken,
+          grant_type: "refresh_token"
+        })
+      }
     );
+
+    const tokenData = await tokenResponse.json();
+
+    if (!tokenResponse.ok || !tokenData.access_token) {
+      throw new Error(
+        "Gmail OAuth: " +
+        (tokenData.error_description ||
+          tokenData.error ||
+          "Не удалось получить access token")
+      );
+    }
+
+    const safeCode = String(code).replace(/[&<>"']/g, "");
+
+    const subject = "Код подтверждения Pinsk AI";
+
+    const html = `
+      <!DOCTYPE html>
+      <html lang="ru">
+      <head>
+        <meta charset="UTF-8">
+      </head>
+      <body style="margin:0;padding:30px;background:#101014;color:#f2f2f5;font-family:Arial,sans-serif;">
+        <div style="max-width:480px;margin:auto;padding:30px;background:#1d1d25;border-radius:16px;">
+          <h2 style="color:#a494ff;">Pinsk AI</h2>
+          <p>Ваш код подтверждения:</p>
+          <div style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#a494ff;padding:20px 0;">
+            ${safeCode}
+          </div>
+          <p>Код действителен в течение 10 минут.</p>
+          <p style="color:#92929e;font-size:12px;">
+            Если вы не запрашивали этот код, просто проигнорируйте письмо.
+          </p>
+        </div>
+      </body>
+      </html>
+    `;
+
+    const subjectEncoded = Buffer
+      .from(subject, "utf8")
+      .toString("base64");
+
+    const htmlEncoded = Buffer
+      .from(html, "utf8")
+      .toString("base64");
+
+    const mimeMessage = [
+      `From: Pinsk AI <${gmailUser}>`,
+      `To: ${email}`,
+      `Subject: =?UTF-8?B?${subjectEncoded}?=`,
+      "MIME-Version: 1.0",
+      "Content-Type: text/html; charset=UTF-8",
+      "Content-Transfer-Encoding: base64",
+      "",
+      htmlEncoded
+    ].join("\r\n");
+
+    const raw = Buffer
+      .from(mimeMessage, "utf8")
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/g, "");
+
+    const gmailResponse = await fetch(
+      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${tokenData.access_token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ raw })
+      }
+    );
+
+    const gmailData = await gmailResponse.json();
+
+    if (!gmailResponse.ok) {
+      throw new Error(
+        "Gmail API: " +
+        (gmailData.error?.message ||
+          JSON.stringify(gmailData))
+      );
+    }
+
+    console.log(
+      "Pinsk: письмо успешно отправлено через Gmail API:",
+      email
+    );
+
+    return true;
+
+  } catch (error) {
+    console.error(
+      "Pinsk Gmail email error:",
+      error.message
+    );
+
+    throw error;
   }
-
-  return result;
 }
-
 
 // ==========================================
 // GEMINI API KEY LEGACY FALLBACK
