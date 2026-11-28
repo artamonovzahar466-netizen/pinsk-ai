@@ -1,5 +1,4 @@
 
-
 "use strict";
 
 const express = require("express");
@@ -73,142 +72,62 @@ pool.on("error", error => {
 });
 
 
-
 // ==========================================
-// EMAIL SENDING — GMAIL API
+// RESEND EMAIL API
 // ==========================================
 
 async function sendVerificationEmail(email, code) {
-  try {
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-    const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
-    const gmailUser = process.env.GMAIL_USER;
+  const apiKey = process.env.RESEND_API_KEY;
 
-    if (!clientId || !clientSecret || !refreshToken || !gmailUser) {
-      throw new Error(
-        "Не настроены GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN или GMAIL_USER."
-      );
-    }
-
-    // Получаем OAuth-токен Gmail
-    const tokenResponse = await fetch(
-      "https://oauth2.googleapis.com/token",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded"
-        },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          refresh_token: refreshToken,
-          grant_type: "refresh_token"
-        })
-      }
-    );
-
-    const tokenData = await tokenResponse.json();
-
-    if (!tokenResponse.ok || !tokenData.access_token) {
-      throw new Error(
-        "Gmail OAuth: " +
-        (tokenData.error_description ||
-          tokenData.error ||
-          "Не удалось получить access token")
-      );
-    }
-
-    const safeCode = String(code).replace(/[&<>"']/g, "");
-
-    const subject = "Код подтверждения Pinsk AI";
-
-    const html = `
-      <!DOCTYPE html>
-      <html lang="ru">
-      <head>
-        <meta charset="UTF-8">
-      </head>
-      <body style="margin:0;padding:30px;background:#101014;color:#f2f2f5;font-family:Arial,sans-serif;">
-        <div style="max-width:480px;margin:auto;padding:30px;background:#1d1d25;border-radius:16px;">
-          <h2 style="color:#a494ff;">Pinsk AI</h2>
-          <p>Ваш код подтверждения:</p>
-          <div style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#a494ff;padding:20px 0;">
-            ${safeCode}
-          </div>
-          <p>Код действителен в течение 10 минут.</p>
-          <p style="color:#92929e;font-size:12px;">
-            Если вы не запрашивали этот код, просто проигнорируйте письмо.
-          </p>
-        </div>
-      </body>
-      </html>
-    `;
-
-    const subjectEncoded = Buffer
-      .from(subject, "utf8")
-      .toString("base64");
-
-    const htmlEncoded = Buffer
-      .from(html, "utf8")
-      .toString("base64");
-
-    const mimeMessage = [
-      `From: Pinsk AI <${gmailUser}>`,
-      `To: ${email}`,
-      `Subject: =?UTF-8?B?${subjectEncoded}?=`,
-      "MIME-Version: 1.0",
-      "Content-Type: text/html; charset=UTF-8",
-      "Content-Transfer-Encoding: base64",
-      "",
-      htmlEncoded
-    ].join("\r\n");
-
-    const raw = Buffer
-      .from(mimeMessage, "utf8")
-      .toString("base64")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/g, "");
-
-    const gmailResponse = await fetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${tokenData.access_token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ raw })
-      }
-    );
-
-    const gmailData = await gmailResponse.json();
-
-    if (!gmailResponse.ok) {
-      throw new Error(
-        "Gmail API: " +
-        (gmailData.error?.message ||
-          JSON.stringify(gmailData))
-      );
-    }
-
-    console.log(
-      "Pinsk: письмо успешно отправлено через Gmail API:",
-      email
-    );
-
-    return true;
-
-  } catch (error) {
-    console.error(
-      "Pinsk Gmail email error:",
-      error.message
-    );
-
-    throw error;
+  if (!apiKey) {
+    throw new Error("RESEND_API_KEY не настроен в Render.");
   }
+
+  const from = process.env.RESEND_FROM ||
+    "Pinsk AI <onboarding@resend.dev>";
+
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:480px;margin:auto;padding:24px;color:#222">
+      <h2 style="text-align:center">Pinsk AI</h2>
+      <p>Для подтверждения электронной почты введи этот код:</p>
+      <div style="font-size:34px;font-weight:bold;letter-spacing:9px;text-align:center;padding:22px;background:#f2f4f8;border-radius:12px">
+        ${code}
+      </div>
+      <p>Код действует <b>10 минут</b>.</p>
+      <p style="color:#777;font-size:13px">Если ты не регистрировался в Pinsk AI, проигнорируй это письмо.</p>
+    </div>
+  `;
+
+  const response = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      from,
+      to: [email],
+      subject: "Код подтверждения Pinsk AI",
+      text:
+        `Твой код подтверждения Pinsk AI: ${code}\n\n` +
+        "Код действует 10 минут.\n" +
+        "Если ты не регистрировался в Pinsk AI, просто проигнорируй это письмо.",
+      html
+    }),
+    signal: AbortSignal.timeout(20000)
+  });
+
+  const result = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    throw new Error(
+      result.message || result.error || `Resend HTTP ${response.status}`
+    );
+  }
+
+  return result;
 }
+
 
 // ==========================================
 // GEMINI API KEY LEGACY FALLBACK
@@ -281,7 +200,6 @@ app.use(express.urlencoded({
 }));
 
 
-
 // ==========================================
 // DATABASE INITIALIZATION
 // ==========================================
@@ -347,17 +265,6 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
 
-    -- PASSWORD RESET
-    CREATE TABLE IF NOT EXISTS password_resets (
-      email TEXT PRIMARY KEY,
-      code_hash TEXT NOT NULL,
-      expires_at BIGINT NOT NULL,
-      attempts INTEGER NOT NULL DEFAULT 0,
-      last_sent_at BIGINT NOT NULL,
-      verified_at BIGINT,
-      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
-    );
-
     CREATE INDEX IF NOT EXISTS idx_sessions_user
       ON sessions(user_id);
 
@@ -375,9 +282,6 @@ async function initializeDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_usage_user_date
       ON daily_usage(user_id, usage_date);
-
-    CREATE INDEX IF NOT EXISTS idx_password_resets_expiry
-      ON password_resets(expires_at);
   `);
 
   await pool.query(`
@@ -412,11 +316,6 @@ async function initializeDatabase() {
 
   await pool.query(`
     DELETE FROM sessions
-    WHERE expires_at <= $1
-  `, [Date.now()]);
-
-  await pool.query(`
-    DELETE FROM password_resets
     WHERE expires_at <= $1
   `, [Date.now()]);
 
@@ -1207,401 +1106,6 @@ app.post("/api/auth/login", async (req, res) => {
     return res.status(500).json({
       error: "Ошибка входа."
     });
-  }
-});
-
-// ==========================================
-// PASSWORD RECOVERY — ШАГ 1
-// ОТПРАВКА КОДА НА EMAIL
-// ==========================================
-
-app.post("/api/auth/forgot-password", async (req, res) => {
-  try {
-    res.setHeader("Cache-Control", "no-store");
-
-    const email = String(req.body.email || "")
-      .trim()
-      .toLowerCase();
-
-    if (
-      email.length > 254 ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
-    ) {
-      return res.status(400).json({
-        error: "Введи правильный email."
-      });
-    }
-
-    const userResult = await pool.query(
-      "SELECT id FROM users WHERE LOWER(email) = $1",
-      [email]
-    );
-
-    // Не раскрываем, существует ли аккаунт
-    if (!userResult.rows.length) {
-      return res.json({
-        success: true,
-        message: "Если аккаунт существует, код будет отправлен на почту."
-      });
-    }
-
-    const now = Date.now();
-
-    const existing = await pool.query(`
-      SELECT last_sent_at
-      FROM password_resets
-      WHERE email = $1
-    `, [email]);
-
-    if (
-      existing.rows.length &&
-      now - Number(existing.rows[0].last_sent_at) < 60000
-    ) {
-      return res.status(429).json({
-        error: "Подожди минуту перед повторной отправкой кода."
-      });
-    }
-
-    const code = String(crypto.randomInt(100000, 1000000));
-
-    const codeHash = crypto.createHash("sha256")
-      .update(code)
-      .digest("hex");
-
-    await pool.query(`
-      INSERT INTO password_resets (
-        email,
-        code_hash,
-        expires_at,
-        attempts,
-        last_sent_at,
-        verified_at
-      )
-      VALUES ($1, $2, $3, 0, $4, NULL)
-      ON CONFLICT(email) DO UPDATE SET
-        code_hash = EXCLUDED.code_hash,
-        expires_at = EXCLUDED.expires_at,
-        attempts = 0,
-        last_sent_at = EXCLUDED.last_sent_at,
-        verified_at = NULL
-    `, [
-      email,
-      codeHash,
-      now + 10 * 60 * 1000,
-      now
-    ]);
-
-    try {
-      await sendVerificationEmail(email, code);
-    } catch (mailError) {
-      console.error(
-        "Password recovery email error:",
-        mailError.message
-      );
-
-      await pool.query(
-        "DELETE FROM password_resets WHERE email = $1",
-        [email]
-      );
-
-      return res.status(503).json({
-        error: "Не удалось отправить письмо. Попробуй позже."
-      });
-    }
-
-    return res.json({
-      success: true,
-      message: "Если аккаунт существует, код отправлен на почту."
-    });
-
-  } catch (error) {
-    console.error("Forgot password error:", error.message);
-
-    return res.status(500).json({
-      error: "Не удалось запросить восстановление пароля."
-    });
-  }
-});
-
-// ==========================================
-// PASSWORD RECOVERY — ШАГ 2
-// ПРОВЕРКА КОДА
-// ==========================================
-
-app.post("/api/auth/verify-reset-code", async (req, res) => {
-  const client = await pool.connect();
-
-  try {
-    res.setHeader("Cache-Control", "no-store");
-
-    const email = String(req.body.email || "")
-      .trim()
-      .toLowerCase();
-
-    const code = String(req.body.code || "").trim();
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({
-        error: "Некорректный email."
-      });
-    }
-
-    if (!/^\d{6}$/.test(code)) {
-      return res.status(400).json({
-        error: "Введи шестизначный код из письма."
-      });
-    }
-
-    await client.query("BEGIN");
-
-    const result = await client.query(`
-      SELECT *
-      FROM password_resets
-      WHERE email = $1
-      FOR UPDATE
-    `, [email]);
-
-    const reset = result.rows[0];
-
-    if (!reset) {
-      await client.query("ROLLBACK");
-
-      return res.status(400).json({
-        error: "Код не найден. Запроси новый код."
-      });
-    }
-
-    if (Number(reset.expires_at) <= Date.now()) {
-      await client.query(
-        "DELETE FROM password_resets WHERE email = $1",
-        [email]
-      );
-
-      await client.query("COMMIT");
-
-      return res.status(400).json({
-        error: "Срок действия кода истёк. Запроси новый."
-      });
-    }
-
-    if (Number(reset.attempts) >= 5) {
-      await client.query("ROLLBACK");
-
-      return res.status(429).json({
-        error: "Слишком много попыток. Запроси новый код."
-      });
-    }
-
-    const submittedHash = crypto.createHash("sha256")
-      .update(code)
-      .digest("hex");
-
-    const actual = Buffer.from(submittedHash, "hex");
-    const expected = Buffer.from(reset.code_hash, "hex");
-
-    const valid =
-      actual.length === expected.length &&
-      crypto.timingSafeEqual(actual, expected);
-
-    if (!valid) {
-      await client.query(`
-        UPDATE password_resets
-        SET attempts = attempts + 1
-        WHERE email = $1
-      `, [email]);
-
-      await client.query("COMMIT");
-
-      return res.status(400).json({
-        error: "Неверный код подтверждения."
-      });
-    }
-
-    await client.query(`
-      UPDATE password_resets
-      SET verified_at = $1
-      WHERE email = $2
-    `, [Date.now(), email]);
-
-    await client.query("COMMIT");
-
-    return res.json({
-      success: true,
-      message: "Код подтверждён. Теперь задай новый пароль."
-    });
-
-  } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {}
-
-    console.error("Verify reset code error:", error.message);
-
-    return res.status(500).json({
-      error: "Не удалось проверить код."
-    });
-
-  } finally {
-    client.release();
-  }
-});
-
-// ==========================================
-// PASSWORD RECOVERY — ШАГ 3
-// УСТАНОВКА НОВОГО ПАРОЛЯ
-// ==========================================
-
-app.post("/api/auth/reset-password", async (req, res) => {
-  const client = await pool.connect();
-
-  try {
-    res.setHeader("Cache-Control", "no-store");
-
-    const email = String(req.body.email || "")
-      .trim()
-      .toLowerCase();
-
-    const code = String(req.body.code || "").trim();
-    const password = String(req.body.password || "");
-    const passwordRepeat = String(
-      req.body.passwordRepeat || ""
-    );
-
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      return res.status(400).json({
-        error: "Некорректный email."
-      });
-    }
-
-    if (!/^\d{6}$/.test(code)) {
-      return res.status(400).json({
-        error: "Некорректный код подтверждения."
-      });
-    }
-
-    if (password.length < 8 || password.length > 128) {
-      return res.status(400).json({
-        error: "Пароль должен содержать от 8 до 128 символов."
-      });
-    }
-
-    if (password !== passwordRepeat) {
-      return res.status(400).json({
-        error: "Пароли не совпадают."
-      });
-    }
-
-    await client.query("BEGIN");
-
-    const resetResult = await client.query(`
-      SELECT *
-      FROM password_resets
-      WHERE email = $1
-      FOR UPDATE
-    `, [email]);
-
-    const reset = resetResult.rows[0];
-    const now = Date.now();
-
-    if (
-      !reset ||
-      !reset.verified_at ||
-      now - Number(reset.verified_at) > 10 * 60 * 1000 ||
-      Number(reset.expires_at) <= now
-    ) {
-      await client.query("ROLLBACK");
-
-      return res.status(400).json({
-        error: "Сначала подтверди код или запроси новый."
-      });
-    }
-
-    if (Number(reset.attempts) >= 5) {
-      await client.query("ROLLBACK");
-
-      return res.status(429).json({
-        error: "Слишком много попыток. Запроси новый код."
-      });
-    }
-
-    const submittedHash = crypto.createHash("sha256")
-      .update(code)
-      .digest("hex");
-
-    const actual = Buffer.from(submittedHash, "hex");
-    const expected = Buffer.from(reset.code_hash, "hex");
-
-    const valid =
-      actual.length === expected.length &&
-      crypto.timingSafeEqual(actual, expected);
-
-    if (!valid) {
-      await client.query(`
-        UPDATE password_resets
-        SET attempts = attempts + 1
-        WHERE email = $1
-      `, [email]);
-
-      await client.query("COMMIT");
-
-      return res.status(400).json({
-        error: "Неверный код подтверждения."
-      });
-    }
-
-    const userResult = await client.query(
-      "SELECT id FROM users WHERE LOWER(email) = $1 FOR UPDATE",
-      [email]
-    );
-
-    if (!userResult.rows.length) {
-      await client.query("ROLLBACK");
-
-      return res.status(400).json({
-        error: "Аккаунт не найден."
-      });
-    }
-
-    const newPasswordHash = makePasswordHash(password);
-
-    await client.query(`
-      UPDATE users
-      SET password_hash = $1
-      WHERE LOWER(email) = $2
-    `, [newPasswordHash, email]);
-
-    // Завершаем все старые сессии пользователя
-    await client.query(`
-      DELETE FROM sessions
-      WHERE user_id = $1
-    `, [userResult.rows[0].id]);
-
-    // Удаляем использованный код
-    await client.query(
-      "DELETE FROM password_resets WHERE email = $1",
-      [email]
-    );
-
-    await client.query("COMMIT");
-
-    return res.json({
-      success: true,
-      message: "Пароль успешно изменён. Теперь войди с новым паролем."
-    });
-
-  } catch (error) {
-    try {
-      await client.query("ROLLBACK");
-    } catch {}
-
-    console.error("Reset password error:", error.message);
-
-    return res.status(500).json({
-      error: "Не удалось изменить пароль. Попробуй позже."
-    });
-
-  } finally {
-    client.release();
   }
 });
 
@@ -2491,9 +1995,7 @@ app.delete("/api/memory/:id", auth, async (req, res) => {
   }
 });
 
-
-
- // ==========================================
+// ==========================================
 // GEMINI API
 // ==========================================
 
@@ -2525,6 +2027,7 @@ function convertToGeminiContents(messages) {
         if (item.type === "file_data") {
           const url = String(item.file_data?.url || "").trim();
           const match = url.match(/^data:(application\/pdf);base64,([\s\S]+)$/i);
+          if (!match) return { text: "[PDF не удалось обработать: неверный формат данных]" };
 
           if (!match) {
             return {
@@ -2533,6 +2036,8 @@ function convertToGeminiContents(messages) {
           }
 
           const data = match[2].replace(/\s+/g, "");
+          if (!data || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || data.length % 4 === 1) {
+            return { text: "[PDF не удалось обработать: повреждённые данные]" };
 
           if (
             !data ||
@@ -2543,6 +2048,7 @@ function convertToGeminiContents(messages) {
               text: "[PDF не удалось обработать: повреждённые данные]"
             };
           }
+          return { inlineData: { mimeType: "application/pdf", data } };
 
           return {
             inlineData: {
@@ -2554,11 +2060,13 @@ function convertToGeminiContents(messages) {
 
         if (item.type === "image_url") {
           const url = String(item.image_url?.url || "").trim();
+          const match = url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/i);
           const match = url.match(
             /^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/i
           );
 
           if (!match) {
+            return { text: "[Изображение не удалось обработать: неверный формат данных]" };
             return {
               text: "[Изображение не удалось обработать: неверный формат данных]"
             };
@@ -2571,12 +2079,15 @@ function convertToGeminiContents(messages) {
           }
 
           if (!supportedImageTypes.has(mimeType)) {
+            return { text: "[Изображение не удалось обработать: формат не поддерживается]" };
             return {
               text: "[Изображение не удалось обработать: формат не поддерживается]"
             };
           }
 
           const data = match[2].replace(/\s+/g, "");
+          if (!data || !/^[A-Za-z0-9+/]*={0,2}$/.test(data) || data.length % 4 === 1) {
+            return { text: "[Изображение не удалось обработать: повреждённые данные]" };
 
           if (
             !data ||
@@ -2620,8 +2131,11 @@ async function askAI(messages) {
     throw new Error("Нет сообщений для отправки в Gemini.");
   }
 
+  // Image/PDF input requires a multimodal Gemini model. Do not send visual
+  // attachments to a text-only or lightweight model selected for chat.
   // Image/PDF input requires a multimodal Gemini model.
   const hasVisualInput = contents.some(message =>
+    (message.parts || []).some(part => Boolean(part.inlineData || part.fileData))
     (message.parts || []).some(part =>
       Boolean(part.inlineData || part.fileData)
     )
@@ -2659,6 +2173,8 @@ async function askAI(messages) {
               : {}),
             contents,
             generationConfig: {
+              // Website source is much longer than a normal chat reply.
+              maxOutputTokens: /senior frontend-разработчик/i.test(systemText) ? 8192 : 2048
               maxOutputTokens
             }
           }),
@@ -2675,6 +2191,7 @@ async function askAI(messages) {
         );
 
         error.status = response.status;
+
         throw error;
       }
 
@@ -2686,6 +2203,15 @@ async function askAI(messages) {
         .join("\n")
         .trim();
 
+      if (/senior frontend-разработчик/i.test(systemText)) {
+        console.warn("Design Studio Gemini diagnostics:", JSON.stringify({
+          model: requestModel,
+          finishReason: candidate?.finishReason || null,
+          promptFeedback: data?.promptFeedback || null,
+          usageMetadata: data?.usageMetadata || null,
+          textLength: answer.length,
+          textPreview: answer.slice(0, 700)
+        }));
       if (isDesignStudio) {
         console.warn(
           "Design Studio Gemini diagnostics:",
@@ -3504,92 +3030,206 @@ app.post("/api/design/generate", auth, async (req, res) => {
     // PARSE DESIGN STUDIO RESPONSE
     // ==========================================
 
-   
+    function parseStudioProject(raw) {
+      let source = String(raw || "").trim();
 
-function parseStudioProject(raw) {
-  if (typeof raw !== "string" || !raw.trim()) {
-    throw new Error("Gemini вернул пустой ответ.");
-  }
+      if (!source) return null;
 
-  let source = raw.trim();
+      source = source
+        .replace(/^```(?:json|html)?\s*/i, "")
+        .replace(/\s*```$/i, "")
+        .trim();
 
-  // Убираем Markdown-обрамление.
-  source = source
-    .replace(/^```(?:json|html|xml)?\s*/i, "")
-    .replace(/\s*```$/i, "")
-    .trim();
+      function validProject(value) {
+        if (typeof value === "string") {
+          try {
+            return validProject(JSON.parse(value));
+          } catch {
+            return null;
+          }
+        }
 
-  let project = null;
+        if (
+          !value ||
+          typeof value !== "object" ||
+          Array.isArray(value)
+        ) {
+          return null;
+        }
 
-  // 1. Пробуем распознать чистый JSON.
-  try {
-    project = JSON.parse(source);
-  } catch (_) {}
+        if (
+          typeof value.html !== "string" ||
+          !value.html.trim()
+        ) {
+          return null;
+        }
 
-  // 2. Пробуем найти JSON внутри поясняющего текста.
-  if (!project) {
-    const first = source.indexOf("{");
-    const last = source.lastIndexOf("}");
+        return {
+          html: value.html,
+          css: typeof value.css === "string" ? value.css : "",
+          js: typeof value.js === "string" ? value.js : ""
+        };
+      }
 
-    if (first !== -1 && last > first) {
+      // 1. Обычный JSON.
       try {
-        project = JSON.parse(source.slice(first, last + 1));
-      } catch (_) {}
+        const parsed = validProject(JSON.parse(source));
+        if (parsed) return parsed;
+      } catch {}
+
+      // 2. JSON внутри пояснений.
+      let depth = 0;
+      let start = -1;
+      let inString = false;
+      let escaped = false;
+
+      for (let i = 0; i < source.length; i++) {
+        const char = source[i];
+
+        if (inString) {
+          if (escaped) {
+            escaped = false;
+          } else if (char === "\\") {
+            escaped = true;
+          } else if (char === '"') {
+            inString = false;
+          }
+
+          continue;
+        }
+
+        if (char === '"') {
+          inString = true;
+        } else if (char === "{") {
+          if (depth === 0) start = i;
+          depth++;
+        } else if (char === "}") {
+          depth--;
+
+          if (depth === 0 && start !== -1) {
+            try {
+              const parsed = validProject(
+                JSON.parse(source.slice(start, i + 1))
+              );
+
+              if (parsed) return parsed;
+            } catch {}
+
+            start = -1;
+          }
+        }
+      }
+
+      // 3. Попытка разобрать отдельные JSON-строки.
+      function readJsonString(text, position) {
+        if (position < 0 || text[position] !== '"') {
+          return null;
+        }
+
+        let escaped = false;
+
+        for (let i = position + 1; i < text.length; i++) {
+          const char = text[i];
+
+          if (escaped) {
+            escaped = false;
+          } else if (char === "\\") {
+            escaped = true;
+          } else if (char === '"') {
+            try {
+              return JSON.parse(text.slice(position, i + 1));
+            } catch {
+              return null;
+            }
+          }
+        }
+
+        return null;
+      }
+
+      const cssMatches = [
+        ...source.matchAll(/["']css["']\s*:\s*"/g)
+      ];
+
+      const jsMatches = [
+        ...source.matchAll(/["']js["']\s*:\s*"/g)
+      ];
+
+      if (cssMatches.length || jsMatches.length) {
+        const cssPosition = cssMatches.length
+          ? cssMatches[cssMatches.length - 1].index +
+            cssMatches[cssMatches.length - 1][0].length - 1
+          : -1;
+
+        const jsPosition = jsMatches.length
+          ? jsMatches[jsMatches.length - 1].index +
+            jsMatches[jsMatches.length - 1][0].length - 1
+          : -1;
+
+        const htmlEnd = cssMatches.length
+          ? cssMatches[cssMatches.length - 1].index
+          : jsMatches[jsMatches.length - 1].index;
+
+        let html = source.slice(0, htmlEnd).trim();
+
+        html = html
+          .replace(/^\{\s*["']html["']\s*:\s*"/i, "")
+          .replace(/["']\s*,?\s*$/i, "")
+          .trim();
+
+        const css = cssPosition >= 0
+          ? readJsonString(source, cssPosition) || ""
+          : "";
+
+        const js = jsPosition >= 0
+          ? readJsonString(source, jsPosition) || ""
+          : "";
+
+        if (html && (css || js)) {
+          return { html, css, js };
+        }
+      }
+
+      // 4. Обычный HTML с тегами style и script.
+      const htmlStart = source.search(
+        /<!doctype\s+html|<html[\s>]|<body[\s>]|<[a-z][a-z0-9-]*[\s>]/i
+      );
+
+      if (htmlStart !== -1) {
+        let html = source.slice(htmlStart);
+
+        const cssParts = [];
+        const jsParts = [];
+
+        html = html.replace(
+          /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
+          (_, css) => {
+            cssParts.push(css);
+            return "";
+          }
+        );
+
+        html = html.replace(
+          /<script\b[^>]*>([\s\S]*?)<\/script>/gi,
+          (_, js) => {
+            jsParts.push(js);
+            return "";
+          }
+        );
+
+        const body = html.match(
+          /<body\b[^>]*>([\s\S]*?)<\/body>/i
+        );
+
+        return {
+          html: body ? body[1] : html,
+          css: cssParts.join("\n"),
+          js: jsParts.join("\n")
+        };
+      }
+
+      return null;
     }
-  }
-
-  let html = "";
-  let css = "";
-  let js = "";
-
-  if (project && typeof project === "object") {
-    html = String(project.html || project.HTML || "");
-    css = String(project.css || project.CSS || "");
-    js = String(project.js || project.javascript || "");
-  }
-
-  // 3. Если Gemini прислал обычный HTML, принимаем его напрямую.
-  if (!html && /<(?:!doctype|html|head|body|main|div|section|header)\b/i.test(source)) {
-    html = source;
-  }
-
-  if (!html.trim()) {
-    throw new Error(
-      "Gemini не вернул HTML сайта. Попробуй повторить запрос."
-    );
-  }
-
-  // 4. Извлекаем встроенные CSS.
-  html = html.replace(
-    /<style\b[^>]*>([\s\S]*?)<\/style>/gi,
-    (_, content) => {
-      css += "\n" + content;
-      return "";
-    }
-  );
-
-  // 5. Извлекаем встроенный JavaScript.
-  html = html.replace(
-    /<script\b[^>]*>([\s\S]*?)<\/script>/gi,
-    (_, content) => {
-      js += "\n" + content;
-      return "";
-    }
-  );
-
-  // 6. Проверяем, что осталась HTML-разметка.
-  if (!/<[a-z][\s\S]*>/i.test(html)) {
-    throw new Error(
-      "Gemini вернул ответ без корректной HTML-разметки."
-    );
-  }
-
-  return {
-    html: html.trim(),
-    css: css.trim(),
-    js: js.trim()
-  };
-}
 
     // ==========================================
     // GEMINI PROMPT
@@ -3924,5 +3564,3 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
-
-
