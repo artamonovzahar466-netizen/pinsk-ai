@@ -600,41 +600,35 @@ function isHttpsRequest(req) {
 }
 
 
+
 function setSessionCookie(res, token, req) {
-  const secure = isHttpsRequest(req) ? "; Secure" : "";
+  const production = process.env.NODE_ENV === "production";
 
   const cookie =
     `pinsk_session=${encodeURIComponent(token)}; ` +
-    `HttpOnly; SameSite=Lax; Path=/; Max-Age=2592000${secure}`;
+    `HttpOnly; Path=/; Max-Age=2592000; ` +
+    (production
+      ? "SameSite=None; Secure"
+      : "SameSite=Lax");
 
-  const existing = res.getHeader("Set-Cookie");
-  const cookies = existing
-    ? (Array.isArray(existing) ? existing : [existing])
-    : [];
-
-  const filtered = cookies.filter(
-    item => !String(item).startsWith("pinsk_session=")
-  );
-
-  res.setHeader("Set-Cookie", [...filtered, cookie]);
+  res.cookie("pinsk_session", token, {
+    httpOnly: true,
+    secure: production,
+    sameSite: production ? "none" : "lax",
+    path: "/",
+    maxAge: 30 * 24 * 60 * 60 * 1000
+  });
 }
 
 function clearSessionCookie(res, req) {
-  const secure = isHttpsRequest(req) ? "; Secure" : "";
+  const production = process.env.NODE_ENV === "production";
 
-  const cookie =
-    `pinsk_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${secure}`;
-
-  const existing = res.getHeader("Set-Cookie");
-  const cookies = existing
-    ? (Array.isArray(existing) ? existing : [existing])
-    : [];
-
-  const filtered = cookies.filter(
-    item => !String(item).startsWith("pinsk_session=")
-  );
-
-  res.setHeader("Set-Cookie", [...filtered, cookie]);
+  res.clearCookie("pinsk_session", {
+    httpOnly: true,
+    secure: production,
+    sameSite: production ? "none" : "lax",
+    path: "/"
+  });
 }
 
 
