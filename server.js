@@ -1,12 +1,5 @@
 
 
-
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -39,10 +32,6 @@ const PORT = process.env.PORT || 3000;
 // switching the application back to Gemini 3.8 or the deprecated 2.5 model.
 const MODEL = "gemini-3.5-flash-lite";
 const VISION_MODEL = "gemini-3.5-flash-lite";
-// Qwen Coder is used only by Design Studio. Gemini remains the model for chat.
-const QWEN_API_KEY = process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY || "";
-const QWEN_BASE_URL = String(process.env.QWEN_BASE_URL || "").trim().replace(/\/+$/, "");
-const QWEN_MODEL = process.env.QWEN_MODEL || "qwen3-coder-flash";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CLOUDFLARE_ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "2b8f981543ffb8d68aace4fa3a205747";
@@ -2673,7 +2662,7 @@ async function askAI(messages) {
 
   // Detect Design Studio requests.
   const isDesignStudio =
-    /senior frontend-разработчик/i.test(systemText);
+    /(?:senior|ведущий) frontend-разработчик/i.test(systemText);
 
   // Design Studio gets a larger output allowance.
   // Normal chat keeps its previous limit.
@@ -3583,70 +3572,6 @@ app.post("/api/design/generate", auth, async (req, res) => {
 
 
 // ==========================================
-// QWEN CODER — DESIGN STUDIO ONLY
-// ==========================================
-
-async function askQwenCoder(messages) {
-  if (!QWEN_API_KEY) {
-    const error = new Error(
-      "Qwen Coder не подключён: добавь QWEN_API_KEY в переменные Render."
-    );
-    error.status = 503;
-    throw error;
-  }
-
-  if (!QWEN_BASE_URL) {
-    const error = new Error(
-      "Qwen Coder не настроен: добавь QWEN_BASE_URL из своего региона Model Studio в Render."
-    );
-    error.status = 503;
-    throw error;
-  }
-
-  const endpoint = `${QWEN_BASE_URL}/chat/completions`;
-  const response = await fetch(endpoint, {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${QWEN_API_KEY}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      model: QWEN_MODEL,
-      messages,
-      max_tokens: 16384,
-      temperature: 0.65
-    }),
-    signal: AbortSignal.timeout(180000)
-  });
-
-  const data = await response.json().catch(() => ({}));
-
-  if (!response.ok) {
-    const error = new Error(
-      data?.error?.message || data?.message ||
-      `Qwen API вернул HTTP ${response.status}`
-    );
-    error.status = response.status;
-    error.code = data?.error?.code || data?.code || null;
-    throw error;
-  }
-
-  const content = data?.choices?.[0]?.message?.content;
-  const answer = Array.isArray(content)
-    ? content.map(part => typeof part === "string" ? part : (part?.text || "")).join("\n").trim()
-    : String(content || "").trim();
-
-  if (!answer) {
-    const error = new Error("Qwen Coder вернул пустой ответ.");
-    error.status = 502;
-    throw error;
-  }
-
-  return answer;
-}
-
-
-// ==========================================
 // PARSE DESIGN STUDIO RESPONSE
 // ==========================================
 
@@ -3849,7 +3774,7 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // QWEN CODER PROMPT
+    // GEMINI PROMPT — DESIGN STUDIO
     // ==========================================
 
     const systemPrompt =
@@ -3869,7 +3794,7 @@ function parseStudioProject(raw) {
       "Заполни все три поля: html, css и js. " +
       "Если интерактивность не нужна, верни пустую строку js, но обязательно создай полный CSS.";
 
-    let answer = await askQwenCoder([
+    let answer = await askAI([
       {
         role: "system",
         content: systemPrompt
@@ -3936,10 +3861,10 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: Qwen вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: Gemini вернул неверный или неполный ответ. Повторная генерация."
       );
 
-      const retryAnswer = await askQwenCoder([
+      const retryAnswer = await askAI([
         {
           role: "system",
           content: studioSystemInstruction
@@ -3963,11 +3888,11 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: Qwen Coder не вернул полноценный HTML/CSS-проект."
+        "Design Studio: Gemini не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Qwen Coder не смог создать полноценный сайт. Попробуй повторить запрос."
+        "Gemini не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -4037,7 +3962,7 @@ function parseStudioProject(raw) {
 
     return res.status(status).json({
       error: status === 503
-        ? "Qwen Coder временно недоступен (HTTP " +
+        ? "Gemini временно перегружен (HTTP " +
           String(error.status || 503) +
           "). Попробуй ещё раз через минуту."
         : error.message || "Не удалось создать сайт. Попробуй изменить описание."
