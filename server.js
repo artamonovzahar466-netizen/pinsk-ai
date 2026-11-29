@@ -1,12 +1,5 @@
 
 
-
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -4134,9 +4127,8 @@ async function askGroqForWebsite(messages) {
     throw error;
   }
 
-  // Qwen 3.8 может вернуть json_validate_failed, если не успевает
-  // завершить ответ в одном проходе. Мы явно запрашиваем обычный текст,
-  // отключаем внутренний reasoning и делаем одну аккуратную повторную попытку.
+  // GPT-OSS 120B: обычный текстовый ответ без вывода reasoning.
+  // Существующий Groq API key и весь остальной маршрут остаются без изменений.
   for (let attempt = 0; attempt < 2; attempt++) {
     const retryMessages = attempt === 0
       ? messages
@@ -4178,13 +4170,13 @@ async function askGroqForWebsite(messages) {
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
-         model: "openai/gpt-oss-120b",
+          model: "openai/gpt-oss-120b",
           messages: retryMessages,
           temperature: attempt === 0 ? 0.35 : 0.2,
           max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
           response_format: { type: "text" },
-          reasoning_effort: "medium",
-          reasoning_format: "hidden"
+          reasoning_effort: "low",
+          include_reasoning: false
         }),
         signal: AbortSignal.timeout(120000)
       })
