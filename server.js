@@ -1,19 +1,5 @@
 
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -26,7 +12,6 @@ const multer = require("multer");
 const pdfParse = require("pdf-parse");
 const mammoth = require("mammoth");
 const XLSX = require("xlsx");
-const sharp = require("sharp");
 
 const {
   initGeminiKeysTable,
@@ -556,36 +541,42 @@ function fileMime(file) {
     "application/octet-stream";
 }
 
-// Normalize uploaded images before sending them to Groq Vision.
-// This also fixes mismatched extensions/MIME types and unsupported GIF variants.
-async function prepareImageForGroq(buffer) {
-  try {
-    return await sharp(buffer, {
-      failOn: "error",
-      limitInputPixels: 40000000
-    })
-      .rotate()
-      .resize({
-        width: 2048,
-        height: 2048,
-        fit: "inside",
-        withoutEnlargement: true
-      })
-      .flatten({ background: "#ffffff" })
-      .jpeg({ quality: 86, mozjpeg: true })
-      .toBuffer();
-  } catch (error) {
-    const imageError = new Error(
-      "Изображение повреждено или имеет неподдерживаемый формат. Пересохрани его как JPG или PNG и загрузи повторно."
-    );
-    imageError.status = 422;
-    imageError.cause = error;
-    throw imageError;
+// Detect the real image format from its bytes instead of trusting the filename.
+// This prevents Groq from receiving a JPEG buffer labelled as PNG (or vice versa).
+function detectImageMime(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
+
+  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+    return "image/jpeg";
   }
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))) {
+    return "image/png";
+  }
+  if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") {
+    return "image/webp";
+  }
+  if (buffer.toString("ascii", 0, 3) === "GIF") {
+    return "image/gif";
+  }
+  return null;
 }
 
-// Render scanned PDF pages to JPEG for Groq Vision.
-// Qwen 3.8 27B accepts up to 3 images in one request.
+async function prepareImageForGroq(buffer) {
+  const mime = detectImageMime(buffer);
+  if (!mime) {
+    const error = new Error(
+      "Файл не распознан как корректное изображение. Открой его и пересохрани в JPG или PNG."
+    );
+    error.status = 422;
+    throw error;
+  }
+
+  // Keep the original encoded bytes. No native image library is required.
+  return { buffer, mime };
+}
+
+// Convert a scanned PDF into up to three JPEG page images for Groq Vision.
+// pdf-raster supports Node.js 24+ and returns encoded image buffers directly.
 async function prepareScannedPdfForGroq(file, parsedPdf) {
   const pageCount = Math.max(1, Number(parsedPdf?.numpages) || 1);
   const pageIndexes = Array.from(
@@ -602,41 +593,12 @@ async function prepareScannedPdfForGroq(file, parsedPdf) {
       maxPixels: 12000000
     });
 
-    const imageParts = [];
-    let totalBytes = 0;
-
-    for (const page of renderedPages) {
-      let imageBuffer = await sharp(page.data)
-        .resize({
-          width: 1600,
-          height: 1600,
-          fit: "inside",
-          withoutEnlargement: true
-        })
-        .jpeg({ quality: 78, mozjpeg: true })
-        .toBuffer();
-
-      // Keep the complete base64 request safely below Groq's 20 MB image limit.
-      if (totalBytes + imageBuffer.length > 12000000) {
-        imageBuffer = await sharp(page.data)
-          .resize({
-            width: 1200,
-            height: 1200,
-            fit: "inside",
-            withoutEnlargement: true
-          })
-          .jpeg({ quality: 68, mozjpeg: true })
-          .toBuffer();
+    const imageParts = renderedPages.map(page => ({
+      type: "image_url",
+      image_url: {
+        url: `data:${page.mimeType};base64,${page.data.toString("base64")}`
       }
-
-      totalBytes += imageBuffer.length;
-      imageParts.push({
-        type: "image_url",
-        image_url: {
-          url: `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
-        }
-      });
-    }
+    }));
 
     if (!imageParts.length) {
       throw new Error("В PDF не удалось получить изображения страниц.");
@@ -4208,7 +4170,7 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
 
     if (file) {
       if (isImage(file)) {
-        const imageBuffer = await prepareImageForGroq(file.buffer);
+        const preparedImage = await prepareImageForGroq(file.buffer);
         userContent = [
           {
             type: "text",
@@ -4217,7 +4179,7 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
           {
             type: "image_url",
             image_url: {
-              url: `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+              url: `data:${preparedImage.mime};base64,${preparedImage.buffer.toString("base64")}`
             }
           }
         ];
@@ -4293,7 +4255,9 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
     res.status(status).json({
       error: error instanceof multer.MulterError
         ? "Ошибка загрузки файла: " + error.message
-        : status === 503
+        : status === 422
+          ? error.message
+          : status === 503
           ? (error.message && /GROQ_API_KEY/i.test(error.message)
               ? error.message
               : "Groq временно ограничил запрос (лимит или перегрузка). Попробуй позже.")
