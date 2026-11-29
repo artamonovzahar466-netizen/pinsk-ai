@@ -1,6 +1,3 @@
-
-
-
 "use strict";
 
 const express = require("express");
@@ -29,32 +26,6 @@ dotenv.config();
 const app = express();
 
 const PORT = process.env.PORT || 3000;
-
-// ==========================================
-// FRONTEND — serve only the public application files
-// Do not expose the project root with express.static(), because it contains
-// server-side code and secrets-related modules.
-// ==========================================
-app.get("/", (req, res) => {
-  res.sendFile(path.join(__dirname, "index.html"));
-});
-
-app.get("/index.html", (req, res) => {
-  res.sendFile(path.join(__dirname, "index.html"));
-});
-
-app.get("/app.js", (req, res) => {
-  res.type("application/javascript").sendFile(path.join(__dirname, "app.js"));
-});
-
-app.get("/style.css", (req, res) => {
-  res.type("text/css").sendFile(path.join(__dirname, "style.css"));
-});
-
-// The favicon is optional; do not turn a missing icon into a server error.
-app.get("/favicon.png", (req, res) => {
-  res.sendStatus(204);
-});
 // Pinsk uses the free-tier Gemini Flash-Lite model for chat and visual input.
 // This explicit selection prevents an old Render variable from silently
 // switching the application back to Gemini 3.8 or the deprecated 2.5 model.
@@ -253,20 +224,17 @@ const LIMITS = {
   FREE: {
     messages: 100,
     images: 5,
-    files: 5,
-    websites: 10
+    files: 5
   },
   PRO: {
     messages: Infinity,
     images: Infinity,
-    files: Infinity,
-    websites: Infinity
+    files: Infinity
   },
   OWNER: {
     messages: Infinity,
     images: Infinity,
-    files: Infinity,
-    websites: Infinity
+    files: Infinity
   }
 };
 
@@ -275,7 +243,6 @@ const PLAN_FEATURES = {
     "До 100 сообщений в день",
     "До 5 изображений в день",
     "До 5 файлов в день",
-    "До 10 созданных сайтов всего",
     "История чатов",
     "Базовые возможности Pinsk AI"
   ],
@@ -283,7 +250,6 @@ const PLAN_FEATURES = {
     "Безлимитные сообщения",
     "Безлимитная генерация изображений",
     "Безлимитная обработка файлов",
-    "Безлимитное создание сайтов",
     "Проекты и библиотека",
     "Глубокое рассуждение",
     "Голосовое общение",
@@ -292,7 +258,6 @@ const PLAN_FEATURES = {
   OWNER: [
     "Все возможности Pinsk PRO",
     "Безлимитное использование",
-    "Безлимитное создание сайтов",
     "Админ-панель",
     "Управление пользователями",
     "Статистика платформы",
@@ -402,20 +367,6 @@ async function initializeDatabase() {
       js TEXT NOT NULL,
       created_at BIGINT NOT NULL
     );
-
-    CREATE TABLE IF NOT EXISTS design_usage (
-      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
-      generated_count INTEGER NOT NULL DEFAULT 0,
-      last_started_at BIGINT NOT NULL DEFAULT 0,
-      generation_in_progress BOOLEAN NOT NULL DEFAULT FALSE
-    );
-
-    -- Count previously saved Design Studio projects toward the FREE allowance.
-    INSERT INTO design_usage (user_id, generated_count)
-    SELECT user_id, COUNT(*)::INTEGER
-    FROM design_projects
-    GROUP BY user_id
-    ON CONFLICT (user_id) DO NOTHING;
 
     CREATE INDEX IF NOT EXISTS idx_sessions_user
       ON sessions(user_id);
@@ -2118,80 +2069,11 @@ function limitsFor(user) {
   return LIMITS[user.role] || LIMITS.FREE;
 }
 
-// Website generation: FREE gets 10 successful sites for the lifetime of the
-// account. PRO/OWNER have no total count limit. All plans are spaced by 180s
-// between generation starts to reduce Gemini overload and duplicate requests.
-async function reserveWebsiteGeneration(user) {
-  const userId = String(user?.id || "");
-  const role = String(user?.role || "FREE").toUpperCase();
-  const unlimited = role === "PRO" || role === "OWNER";
-  const now = Date.now();
-
-  await pool.query(`
-    INSERT INTO design_usage (user_id)
-    VALUES ($1)
-    ON CONFLICT (user_id) DO NOTHING
-  `, [userId]);
-
-  const reserved = await pool.query(`
-    UPDATE design_usage
-    SET last_started_at = $2,
-        generation_in_progress = TRUE
-    WHERE user_id = $1
-      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300000)
-      AND (last_started_at = 0 OR last_started_at <= $2 - 180000)
-      AND ($3::BOOLEAN = TRUE OR generated_count < 10)
-    RETURNING generated_count
-  `, [userId, now, unlimited]);
-
-  if (reserved.rowCount === 1) {
-    return { allowed: true, generated: Number(reserved.rows[0].generated_count) || 0 };
-  }
-
-  const currentResult = await pool.query(`
-    SELECT generated_count, last_started_at, generation_in_progress
-    FROM design_usage
-    WHERE user_id = $1
-  `, [userId]);
-  const current = currentResult.rows[0] || {};
-  const generated = Number(current.generated_count) || 0;
-  const lastStartedAt = Number(current.last_started_at) || 0;
-
-  if (!unlimited && generated >= 10) {
-    return { allowed: false, reason: "limit", generated, limit: 10 };
-  }
-
-  if (current.generation_in_progress && lastStartedAt >= now - 300000) {
-    return { allowed: false, reason: "busy", generated };
-  }
-
-  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 180000 - now) / 1000));
-  return { allowed: false, reason: "cooldown", generated, retryAfter };
-}
-
-async function completeWebsiteGeneration(userId) {
-  await pool.query(`
-    UPDATE design_usage
-    SET generated_count = generated_count + 1,
-        generation_in_progress = FALSE
-    WHERE user_id = $1
-  `, [userId]);
-}
-
-async function releaseWebsiteGeneration(userId) {
-  await pool.query(`
-    UPDATE design_usage
-    SET generation_in_progress = FALSE
-    WHERE user_id = $1
-  `, [userId]);
-}
-
 function serializableLimits(limits) {
   return {
     messages: limits.messages === Infinity ? "unlimited" : limits.messages,
     images: limits.images === Infinity ? "unlimited" : limits.images,
-    files: limits.files === Infinity ? "unlimited" : limits.files,
-    websites: limits.websites === Infinity ? "unlimited" : limits.websites
+    files: limits.files === Infinity ? "unlimited" : limits.files
   };
 }
 
@@ -3649,7 +3531,6 @@ app.post(
 
 app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (req, res) => {
   let messageReserved = false;
-  let websiteGenerationReserved = false;
 
   try {
     const prompt = String(req.body.prompt || "").trim();
@@ -3686,39 +3567,6 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
         });
       }
     }
-
-    const websiteReservation = await reserveWebsiteGeneration(req.user);
-
-    if (!websiteReservation.allowed) {
-      if (messageReserved) {
-        await releaseMessage(req.user.id).catch(() => {});
-        messageReserved = false;
-      }
-
-      if (websiteReservation.reason === "limit") {
-        return res.status(403).json({
-          error: "Ты использовал все 10 бесплатных генераций сайтов. Перейди на Pinsk PRO, чтобы создавать сайты без ограничения по количеству.",
-          code: "FREE_WEBSITE_LIMIT_REACHED",
-          used: websiteReservation.generated,
-          limit: 10
-        });
-      }
-
-      if (websiteReservation.reason === "busy") {
-        return res.status(409).json({
-          error: "Создание сайта уже выполняется. Дождись завершения текущей генерации.",
-          code: "WEBSITE_GENERATION_IN_PROGRESS"
-        });
-      }
-
-      return res.status(429).json({
-        error: `Следующий сайт можно создавать через ${websiteReservation.retryAfter} сек.`,
-        code: "WEBSITE_COOLDOWN",
-        retryAfter: websiteReservation.retryAfter
-      });
-    }
-
-    websiteGenerationReserved = true;
 
 
 
@@ -3834,7 +3682,7 @@ function parseStudioProject(raw) {
   );
 
   // Поддерживаем обычные заголовки, Markdown-заголовки и **HTML:**.
-  // Gemini иногда оформляет названия секций не так, как просит prompt.
+  // GLM иногда оформляет названия секций не так, как просит prompt.
   const sectionLabelPattern =
     /(?:^|\n)\s*(?:#{1,6}\s*)?(?:\*{1,2}\s*)?(HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)(?:\s*\([^\n)]*\))?\s*:?[ \t]*(?:\*{1,2})?\s*:?[ \t]*(?:\n|$)/i;
 
@@ -3936,19 +3784,17 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // GEMINI PROMPT — DESIGN STUDIO
+    // GLM PROMPT — DESIGN STUDIO
+    // GROQ PROMPT — DESIGN STUDIO
     // ==========================================
 
     const websiteFiles = Array.isArray(req.files) ? req.files : [];
     const imageFiles = websiteFiles.filter(isImage);
     if (imageFiles.length > 3) {
       if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
-      if (websiteGenerationReserved) {
-        await releaseWebsiteGeneration(req.user.id).catch(() => {});
-        websiteGenerationReserved = false;
-      }
       return res.status(400).json({
-        error: "Gemini может обработать не более 3 изображений за один запрос. Удали лишние скриншоты и повтори."
+        error: "GLM-5.3 Flash может обработать не более 3 изображений за один запрос в текущей настройке. Удали лишние скриншоты и повтори."
+        error: "Модель обработки скриншотов может обработать не более 3 изображений за один запрос в текущей настройке. Удали лишние скриншоты и повтори."
       });
     }
 
@@ -3962,10 +3808,6 @@ function parseStudioProject(raw) {
         const mime = fileMime(file);
         if (!["image/png", "image/jpeg", "image/webp"].includes(mime)) {
           if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
-          if (websiteGenerationReserved) {
-            await releaseWebsiteGeneration(req.user.id).catch(() => {});
-            websiteGenerationReserved = false;
-          }
           return res.status(400).json({
             error: "Для референсов сайта используй PNG, JPG или WEBP."
           });
@@ -4003,7 +3845,8 @@ function parseStudioProject(raw) {
       "Код должен работать автономно в sandbox iframe без сборки. Не используй document.write. Не помещай CSS или JavaScript внутрь HTML-раздела. Не используй Markdown-ссылки в коде. " +
       "Верни проект ровно в трёх разделах с отдельными заголовками: HTML:, CSS:, JavaScript:. HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. Код можно обрамить соответствующими Markdown code fence. Не добавляй пояснений. Обязательно выведи все три раздела и полностью закончи каждый из них.";
 
-    let answer = await askGeminiForWebsite([
+    let answer = await askZaiForWebsite([
+    let answer = await askGroqForWebsite([
       {
         role: "system",
         content: systemPrompt
@@ -4032,7 +3875,8 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: Gemini вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: GLM вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: Groq вернул неверный или неполный ответ. Повторная генерация."
       );
 
       const retryInstruction =
@@ -4050,7 +3894,8 @@ function parseStudioProject(raw) {
           ]
         : retryInstruction + "\n\n" + websiteUserContent;
 
-      const retryAnswer = await askGeminiForWebsite([
+      const retryAnswer = await askZaiForWebsite([
+      const retryAnswer = await askGroqForWebsite([
         {
           role: "system",
           content: studioSystemInstruction
@@ -4077,11 +3922,13 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: Gemini не вернул полноценный HTML/CSS-проект."
+        "Design Studio: GLM не вернул полноценный HTML/CSS-проект."
+        "Design Studio: Groq не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Gemini не смог создать полноценный сайт. Попробуй повторить запрос."
+        "GLM не смог создать полноценный сайт. Попробуй повторить запрос."
+        "Groq не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -4090,9 +3937,9 @@ function parseStudioProject(raw) {
     // FINAL PROJECT DATA
     // ==========================================
 
-    const html = String(generated.html || "").trim();
-    const css = String(generated.css || "").trim();
-    const js = String(generated.js || "").trim();
+    const html = String(generated.html || "").trim().slice(0, 120000);
+    const css = String(generated.css || "").trim().slice(0, 120000);
+    const js = String(generated.js || "").trim().slice(0, 120000);
 
     // Проверяем, что это действительно HTML, а не обычный текст.
     const hasHtmlStructure =
@@ -4128,9 +3975,6 @@ function parseStudioProject(raw) {
       hasCss: Boolean(css)
     });
 
-    await completeWebsiteGeneration(req.user.id);
-    websiteGenerationReserved = false;
-
     return res.json({
       success: true,
       html,
@@ -4140,7 +3984,8 @@ function parseStudioProject(raw) {
 
   } catch (error) {
     console.error(
-      "Design Studio Gemini generation error:",
+      "Design Studio Z.ai generation error:",
+      "Design Studio Groq generation error:",
       error.message
     );
 
@@ -4148,20 +3993,27 @@ function parseStudioProject(raw) {
       await releaseMessage(req.user.id).catch(() => {});
     }
 
-    if (websiteGenerationReserved) {
-      await releaseWebsiteGeneration(req.user.id).catch(() => {});
-    }
-
     const status = [402, 429, 502, 503, 504, 529].includes(error.status)
       ? error.status
       : 500;
 
-    const generationReason =
-      error.status === 503 || error.status === 429
-        ? "Gemini временно перегружен или ограничил запросы (HTTP " +
-          String(error.status) +
-          "). Подожди около минуты и повтори генерацию."
-        : (error.message || "Внутренняя ошибка сервера. Попробуй изменить описание.");
+    const generationReason = status === 503
+      ? (error.message && /ZAI_API_KEY/i.test(error.message)
+      ? (error.message && /GROQ_API_KEY/i.test(error.message)
+          ? error.message
+          : error.status === 429
+            ? (error.retryAfterMs
+                ? "Z.ai временно ограничил генерацию из-за лимита запросов. Подожди " +
+                ? "Groq временно ограничил генерацию из-за лимита запросов. Подожди " +
+                  Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
+                  " сек. и повтори запрос."
+                : "Z.ai достиг лимита запросов. Подожди около минуты и повтори запрос.")
+            : "Z.ai временно недоступен (HTTP " +
+                : "Groq достиг лимита запросов. Подожди около минуты и повтори запрос.")
+            : "Groq временно недоступен (HTTP " +
+              String(error.status || 503) +
+              "). Попробуй ещё раз через минуту.")
+      : (error.message || "Внутренняя ошибка сервера. Попробуй изменить описание.");
 
     return res.status(status).json({
       error: "Не удалось создать сайт. Причина: " + generationReason
@@ -4202,7 +4054,7 @@ app.post("/api/design/history", auth, async (req, res) => {
     const css = String(files.css || "");
     const js = String(files.js || "");
 
-    if (!id || id.length > 100 || !html) {
+    if (!id || id.length > 100 || !html || html.length > 120000 || css.length > 120000 || js.length > 120000) {
       return res.status(400).json({ error: "Некорректные данные проекта." });
     }
 
@@ -4231,37 +4083,467 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 
 // ==========================================
-// GEMINI — DESIGN STUDIO WEBSITE GENERATION
-// Uses the same Gemini model and key rotation as Pinsk chat.
-// A short retry handles temporary 503/429 overload responses.
+// Z.AI GLM — DESIGN STUDIO WEBSITE GENERATION
+// GROQ — DESIGN STUDIO WEBSITE GENERATION
+// Ordinary chat and data/PDF analysis remain on Gemini.
+// Design Studio uses GLM-5.3 directly through the Z.ai API.
+// For image references, GLM-5.3-Flash is used because it supports vision.
+// Design Studio uses Groq free-tier models directly.
+// Text: GPT-OSS 120B. Image references: Qwen 3.8 27B.
 // ==========================================
 
-async function askGeminiForWebsite(messages) {
-  const maxAttempts = 2;
+let zaiWebsiteQueue = Promise.resolve();
+let zaiWebsiteLastRequestAt = 0;
+const ZAI_WEBSITE_MIN_INTERVAL_MS = 1200;
+const ZAI_WEBSITE_MAX_OUTPUT_TOKENS = 32000;
+const ZAI_WEBSITE_MODEL = "glm-5.3";
+const ZAI_WEBSITE_VISION_MODEL = "glm-5.3-flash";
+let groqWebsiteQueue = Promise.resolve();
+let groqWebsiteLastRequestAt = 0;
+const GROQ_WEBSITE_MIN_INTERVAL_MS = 1200;
+const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 6500;
+const GROQ_WEBSITE_MODEL = "openai/gpt-oss-120b";
+const GROQ_WEBSITE_VISION_MODEL = "qwen/qwen3.8-27b";
 
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      return await askAI(messages);
-    } catch (error) {
-      const temporary =
-        [429, 503, 502, 504].includes(Number(error.status)) ||
-        /UNAVAILABLE|high demand|overloaded|temporarily unavailable/i.test(
-          String(error.message || "")
-        );
+async function runZaiWebsiteRequest(makeRequest) {
+async function runGroqWebsiteRequest(makeRequest) {
+  let release;
+  const previous = zaiWebsiteQueue;
+  zaiWebsiteQueue = new Promise(resolve => { release = resolve; });
+  const previous = groqWebsiteQueue;
+  groqWebsiteQueue = new Promise(resolve => { release = resolve; });
+  await previous;
 
-      if (!temporary || attempt === maxAttempts) {
-        throw error;
-      }
+  try {
+    const waitMs = Math.max(
+      0,
+      ZAI_WEBSITE_MIN_INTERVAL_MS -
+        (Date.now() - zaiWebsiteLastRequestAt)
+      GROQ_WEBSITE_MIN_INTERVAL_MS -
+        (Date.now() - groqWebsiteLastRequestAt)
+    );
+    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+    zaiWebsiteLastRequestAt = Date.now();
+    groqWebsiteLastRequestAt = Date.now();
+    return await makeRequest();
+  } finally {
+    release();
+  }
+}
 
-      console.warn(
-        `Design Studio Gemini: временная ошибка ${error.status || "API"}; повтор через 15 секунд (попытка ${attempt + 1}/${maxAttempts}).`
-      );
-      await new Promise(resolve => setTimeout(resolve, 15000));
-    }
+async function askZaiForWebsite(messages) {
+  const apiKey = String(process.env.ZAI_API_KEY || "").trim();
+async function askGroqForWebsite(messages) {
+  const apiKey = String(process.env.GROQ_API_KEY || "").trim();
+
+  if (!apiKey) {
+    const error = new Error(
+      "Не задан ZAI_API_KEY в переменных окружения Render."
+      "Не задан GROQ_API_KEY в переменных окружения Render."
+    );
+    error.status = 503;
+    throw error;
   }
 
-  throw new Error("Gemini не смог создать сайт после повторной попытки.");
+  // GLM-5.3 — текстовая модель. Для запросов со скриншотами используем
+  // мультимодальную GLM-5.3-Flash, сохраняя поддержку референсов.
+  const hasImageReference = messages.some(message =>
+    Array.isArray(message?.content) &&
+    message.content.some(part => part?.type === "image_url" || part?.image_url)
+  );
+  const model = hasImageReference
+    ? ZAI_WEBSITE_VISION_MODEL
+    : ZAI_WEBSITE_MODEL;
+    ? GROQ_WEBSITE_VISION_MODEL
+    : GROQ_WEBSITE_MODEL;
+
+  const response = await runZaiWebsiteRequest(() =>
+    fetch("https://api.z.ai/api/paas/v4/chat/completions", {
+  const response = await runGroqWebsiteRequest(() =>
+    fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model,
+        messages,
+        temperature: 0.35,
+        reasoning_effort: "high",
+        max_tokens: ZAI_WEBSITE_MAX_OUTPUT_TOKENS
+        max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS
+      }),
+      signal: AbortSignal.timeout(180000)
+    })
+  );
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    const apiError = data?.error || {};
+    const providerCode = String(apiError.code || data?.code || "");
+    const providerMessage =
+      apiError.message ||
+      data?.error?.message ||
+      data?.message ||
+      `Z.ai API вернул HTTP ${response.status}`;
+
+    // Z.ai может сообщать об отсутствии средств кодом 1113 при HTTP 400.
+    const normalizedStatus =
+      (response.status === 400 && providerCode === "1113")
+        ? 402
+        : response.status;
+      `Groq API вернул HTTP ${response.status}`;
+    const retryAfterHeader = Number(response.headers.get("retry-after"));
+
+    console.error("Z.ai website API error:", {
+    console.error("Groq website API error:", {
+      status: response.status,
+      code: providerCode || null,
+      message: providerMessage
+      code: data?.error?.code || null,
+      message: providerMessage,
+      retryAfter: retryAfterHeader || null
+    });
+
+    const error = new Error(
+      normalizedStatus === 402
+        ? "На балансе Z.ai недостаточно средств или API-пакета для генерации сайта. Проверь баланс и доступ к GLM-5.3."
+        : normalizedStatus === 401
+          ? "Z.ai отклонил API-ключ. Проверь ZAI_API_KEY в Render."
+          : normalizedStatus === 429
+            ? "Z.ai временно ограничил количество запросов. Подожди немного и повтори генерацию."
+            : providerMessage
+      response.status === 401
+        ? "Groq отклонил API-ключ. Проверь GROQ_API_KEY в Render."
+        : response.status === 429
+          ? "Бесплатная квота Groq временно исчерпана. Подожди сброса лимита и повтори генерацию."
+          : providerMessage
+    );
+    error.status = normalizedStatus;
+    error.status = response.status;
+    if (retryAfterHeader > 0) {
+      error.retryAfterMs = retryAfterHeader * 1000;
+    }
+    throw error;
+  }
+
+  const choice = data?.choices?.[0] || {};
+  const answer = choice?.message?.content;
+
+  console.log("Design Studio Z.ai response:", {
+  console.log("Design Studio Groq response:", {
+    model: data?.model || model,
+    finishReason: choice.finish_reason || null,
+    promptTokens: data?.usage?.prompt_tokens ?? null,
+    completionTokens: data?.usage?.completion_tokens ?? null,
+    answerLength: typeof answer === "string" ? answer.length : null
+  });
+
+  if (choice.finish_reason === "length") {
+    console.warn(
+      "Design Studio: GLM достиг установленного максимума выходных токенов."
+      "Design Studio: Groq достиг лимита выходных токенов; ответ может быть неполным."
+    );
+  }
+
+  if (typeof answer === "string" && answer.trim()) {
+    return answer.trim();
+  }
+
+  if (Array.isArray(answer)) {
+    const textAnswer = answer
+      .filter(part => part && (part.type === "text" || typeof part.text === "string"))
+      .map(part => String(part.text || ""))
+      .join("\n")
+      .trim();
+
+    if (textAnswer) return textAnswer;
+  }
+
+  const emptyError = new Error(
+    "Z.ai завершил запрос, но GLM не вернул код сайта. Попробуй повторить запрос."
+    "Groq завершил запрос, но не вернул код сайта. Попробуй повторить запрос."
+  );
+  emptyError.status = 502;
+  throw emptyError;
 }
+
+// ==========================================
+// DATA ANALYSIS
+// ==========================================
+
+app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
+  try {
+    const question = String(
+      req.body.question || "Проанализируй эти данные и сделай выводы."
+    ).trim();
+    let content = String(req.body.content || "").trim();
+    const file = req.file;
+    let userContent;
+
+    if (file) {
+      if (isImage(file)) {
+        // Перекодируем изображение в стандартный JPEG: исправляем EXIF-поворот,
+        // CMYK/нестандартную цветовую модель и слишком большие размеры.
+        // Это предотвращает часть ошибок Gemini вида "Process input image".
+        let imageBuffer;
+        try {
+          imageBuffer = await sharp(file.buffer, {
+            failOn: "none",
+            limitInputPixels: 100000000
+          })
+            .rotate()
+            .resize({
+              width: 4096,
+              height: 4096,
+              fit: "inside",
+              withoutEnlargement: true
+            })
+            .flatten({ background: "#ffffff" })
+            .jpeg({ quality: 88, mozjpeg: true })
+            .toBuffer();
+        } catch (imageError) {
+          console.error("Data analysis image preparation error:", {
+            name: safeFileName(file.originalname),
+            mime: file.mimetype,
+            size: file.size,
+            message: imageError.message
+          });
+          throw new Error(
+            "Не удалось подготовить изображение. Файл может быть повреждён или иметь неподдерживаемую кодировку. Сохрани его как JPG или PNG и попробуй снова."
+          );
+        }
+
+        if (!imageBuffer || imageBuffer.length < 100) {
+          throw new Error("Изображение пустое или повреждённое. Загрузи другой файл.");
+        }
+
+        console.log("Data analysis image prepared:", {
+          name: safeFileName(file.originalname),
+          originalBytes: file.size,
+          preparedBytes: imageBuffer.length,
+          mime: "image/jpeg"
+        });
+
+        userContent = [
+          {
+            type: "text",
+            text: question + "\n\nВнимательно проанализируй прикреплённое изображение: прочитай весь видимый текст, таблицы, подписи, диаграммы и мелкие детали. Если текст нечёткий или часть данных невозможно прочитать, прямо укажи это."
+          },
+          {
+            type: "image_url",
+            image_url: {
+              url: `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+            }
+          }
+        ];
+      } else if (path.extname(file.originalname).toLowerCase() === ".pdf") {
+        let pdfText = "";
+
+        try {
+          pdfText = await extractFileText(file);
+        } catch (pdfError) {
+          // Даже если pdf-parse не справился, Gemini умеет читать сам PDF,
+          // включая сканы и страницы без текстового слоя.
+          console.warn(
+            "PDF text extraction failed; sending original PDF to Gemini:",
+            pdfError.message
+          );
+        }
+
+        if (pdfText && pdfText.trim()) {
+          content = pdfText.trim();
+          userContent = question +
+            "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) +
+            "\n\nИзвлечённый текст документа:\n" + content;
+        } else {
+          console.log(
+            "PDF has no extractable text; using Gemini native PDF input:",
+            safeFileName(file.originalname)
+          );
+
+          userContent = [
+            {
+              type: "text",
+              text: question + "\n\n" +
+                "Проанализируй приложенный PDF целиком. Если это скан, " +
+                "распознай текст непосредственно со страниц. Изучи таблицы, " +
+                "подписи, изображения и структуру документа. Не ограничивайся " +
+                "сообщением о том, что текстовый слой отсутствует."
+            },
+            {
+              type: "file_data",
+              file_data: {
+                url: `data:application/pdf;base64,${file.buffer.toString("base64")}`
+              }
+            }
+          ];
+        }
+      } else {
+        content = await extractFileText(file);
+        if (!content.trim()) {
+          return res.status(422).json({ error: "Не удалось извлечь текст из файла. Проверь, что документ не повреждён." });
+        }
+        userContent = question + "\n\nФАЙЛ: " + safeFileName(file.originalname) + "\n\nДАННЫЕ:\n" + content;
+      }
+    } else {
+      userContent = question + "\n\nДАННЫЕ:\n" + content;
+    }
+
+    if (!file && !content) {
+      return res.status(400).json({ error: "Прикрепи файл или передай текст для анализа." });
+    }
+
+    if (content.length > 100000) {
+      return res.status(413).json({ error: "Извлечённый текст слишком большой для анализа (лимит 100 000 символов)." });
+    }
+
+    const analysisSystemPrompt =
+      "Ты аналитик данных Pinsk. Анализируй документы PDF, таблицы, текст и изображения. " +
+      "Для таблиц проверяй заголовки, типы данных, суммы и закономерности. " +
+      "Для изображений внимательно читай доступный текст и описывай ограничения распознавания. " +
+      "Находи ошибки, тенденции, сравнения и делай выводы. Не выдумывай отсутствующие значения. " +
+      "Если часть файла не удалось прочитать, прямо укажи это.";
+
+    // Анализ документов и изображений остаётся на Gemini.
+    const answer = await askAI([
+      { role: "system", content: analysisSystemPrompt },
+      { role: "user", content: userContent }
+    ]);
+
+    res.json({ success: true, answer, file: file ? safeFileName(file.originalname) : null });
+  } catch (error) {
+    console.error("Data analysis error:", error.stack || error.message);
+    const status = error instanceof multer.MulterError
+      ? 400
+      : ([429, 502, 503, 504, 529].includes(error.status) ? 503 : 500);
+    const rawMessage = String(error.message || "внутренняя ошибка сервера");
+    const imageProcessingError = /process input image|unable to process input image|image processing/i.test(rawMessage);
+
+    res.status(status).json({
+      error: error instanceof multer.MulterError
+        ? "Ошибка загрузки файла: " + error.message
+        : imageProcessingError
+          ? "Gemini не смог обработать изображение даже после подготовки. Попробуй пересохранить файл в JPG или PNG, уменьшить его размер и загрузить повторно. Подробности: " + rawMessage
+          : status === 503
+            ? (rawMessage && /Gemini|API_KEY/i.test(rawMessage)
+                ? rawMessage
+                : "Gemini временно перегружен или ограничил запрос. Попробуй позже.")
+            : "Не удалось выполнить анализ файла: " + rawMessage
+    });
+  }
+});
+
+
+// ==========================================
+// STATIC WEBSITE AND SECURITY
+// ==========================================
+
+app.use((req, res, next) => {
+  const blockedFiles =
+    /(^|\/)(server\.js|key-manager\.js|pinsk\.db(?:-(wal|shm|journal))?|\.env(?:\.[^/]*)?|package(?:-lock)?\.json|yarn\.lock|pnpm-lock\.yaml)(\/|$)/i;
+
+  const blockedDirs =
+    /(^|\/)(node_modules|\.git|\.github)(\/|$)/i;
+
+  let pathname;
+
+  try {
+    pathname = decodeURIComponent(req.path).replace(/\\/g, "/");
+  } catch {
+    return res.sendStatus(400);
+  }
+
+  if (blockedFiles.test(pathname) || blockedDirs.test(pathname)) {
+    return res.sendStatus(404);
+  }
+
+  next();
+});
+
+app.use(express.static(__dirname, {
+  index: "index.html",
+  dotfiles: "deny"
+}));
+
+app.get("/", (req, res) => {
+  res.sendFile(path.join(__dirname, "index.html"));
+});
+
+
+// ==========================================
+// ERROR HANDLING
+// ==========================================
+
+app.use((error, req, res, next) => {
+  console.error("Express error:", error.message);
+
+  if (res.headersSent) return next(error);
+
+  if (error instanceof multer.MulterError) {
+    return res.status(400).json({
+      error: "Ошибка загрузки файла: " + error.message
+    });
+  }
+
+  if (error.message && error.message.startsWith("Формат файла")) {
+    return res.status(400).json({
+      error: error.message
+    });
+  }
+
+  res.status(500).json({
+    error: "Внутренняя ошибка сервера."
+  });
+});
+
+
+// ==========================================
+// START SERVER
+// ==========================================
+
+async function startServer() {
+  try {
+    await initializeDatabase();
+
+    const keys = await getGeminiKeys();
+    const activeKeys = keys.filter(isKeyActive).length;
+
+    app.listen(PORT, () => {
+      console.log("================================");
+      console.log("          PINSK AI");
+      console.log("================================");
+      console.log("Порт:", PORT);
+      console.log("База данных: Supabase PostgreSQL");
+      console.log("Модель чата:", MODEL);
+      console.log("Модель анализа изображений:", VISION_MODEL);
+      console.log("Модель изображений:", IMAGE_MODEL);
+      console.log("OWNER:", OWNER_EMAIL);
+      console.log("Gemini API-ключей:", keys.length);
+      console.log("Активных Gemini API-ключей:", activeKeys);
+      console.log("Автоматическая ротация: включена");
+      console.log("Регистрация: с подтверждением email");
+      console.log("FREE: 100 сообщений в день");
+      console.log("FREE: 5 изображений и 5 файлов в день");
+      console.log("PRO: безлимит");
+      console.log("OWNER: безлимит");
+      console.log("Загрузка файлов: включена");
+      console.log("Генерация изображений: включена");
+      console.log("Анализ данных API: включён");
+      console.log("Админ API: включён");
+      console.log("================================");
+    });
+
+  } catch (error) {
+    console.error("Pinsk startup error:", error);
+    process.exit(1);
+  }
+}
+
+startServer();
+
 
 // ==========================================
 // GRACEFUL SHUTDOWN
@@ -4281,26 +4563,3 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
-
-// Open the Render web-service port immediately. Database initialization runs
-// after the HTTP listener is active, so Render can detect the bound port.
-const server = app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Pinsk: HTTP-порт открыт: ${PORT}`);
-});
-
-initializeDatabase()
-  .then(async () => {
-    console.log("Pinsk: Сервер запущен и ожидает запросы.");
-    console.log(`Pinsk: Design Studio использует Gemini (${MODEL}).`);
-  })
-  .catch(async error => {
-    console.error("Pinsk: ошибка инициализации базы данных:", error);
-    server.close(async () => {
-      try {
-        await pool.end();
-      } catch (closeError) {
-        console.error("Pinsk: ошибка закрытия PostgreSQL:", closeError.message);
-      }
-      process.exit(1);
-    });
-  });
