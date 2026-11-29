@@ -27,21 +27,61 @@ dotenv.config();
 const app = express();
 
 const PORT = process.env.PORT || 3000;
-// Pinsk uses the free-tier Gemini Flash-Lite model for chat and visual input.
-// This explicit selection prevents an old Render variable from silently
-// switching the application back to Gemini 3.8 or the deprecated 2.5 model.
-const MODEL = "gemini-3.5-flash-lite";
-const VISION_MODEL = "gemini-3.5-flash-lite";
+// Primary model: Gemini 3.8 Flash. If Google returns a temporary overload
+// or rate-limit response, retry the same request with Gemini 3.6 Flash
+// using the same API key before the key manager marks that key as failed.
+const MODEL = "gemini-3.8-flash";
+const VISION_MODEL = "gemini-3.8-flash";
+const GEMINI_FALLBACK_MODEL = "gemini-3.6-flash";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CLOUDFLARE_ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "2b8f981543ffb8d68aace4fa3a205747";
 const OWNER_EMAIL = "artamonovzahar466@gmail.com".toLowerCase();
 const LIMITED_OWNER_EMAIL = "artomov.sergeij@gmail.com".toLowerCase();
 
-// Gemini key rotation already retries with other keys. Avoid stacking a second
-// exponential retry loop here, which could add many seconds to one chat request.
-async function fetchGeminiWithRetry(url, options) {
-  return fetch(url, options);
+// Try the selected Gemini model first. On temporary capacity/quota errors,
+// immediately try the fallback model with the SAME key. This is important:
+// the key manager should not pause a key just because one model is overloaded.
+async function requestGeminiWithFallback(apiKey, primaryModel, payload, signal) {
+  const models = [...new Set([primaryModel, GEMINI_FALLBACK_MODEL])];
+  let lastError = null;
+
+  for (const model of models) {
+    const response = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal
+      }
+    );
+
+    const data = await response.json().catch(() => ({}));
+
+    if (response.ok) {
+      return { data, model };
+    }
+
+    const error = new Error(
+      data?.error?.message || `Gemini API вернул HTTP ${response.status}`
+    );
+    error.status = response.status;
+    error.code = data?.error?.status || data?.error?.code || null;
+    lastError = error;
+
+    const canFallback = [429, 500, 502, 503, 504, 529].includes(response.status);
+    if (!canFallback || model === models[models.length - 1]) {
+      throw error;
+    }
+
+    console.warn(
+      `Gemini ${model} временно недоступен (HTTP ${response.status}); ` +
+      `переключаю запрос на ${GEMINI_FALLBACK_MODEL}.`
+    );
+  }
+
+  throw lastError || new Error("Не удалось выполнить запрос к Gemini.");
 }
 const AI_LANGUAGE_NAMES = {
   "ru-RU": "русском языке",
@@ -2657,41 +2697,24 @@ async function askAI(messages) {
   return executeWithKeyRotation(
     pool,
     async (apiKey, { signal }) => {
-      const response = await fetchGeminiWithRetry(
-        `https://generativelanguage.googleapis.com/v1beta/models/${requestModel}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      const { data, model: usedModel } = await requestGeminiWithFallback(
+        apiKey,
+        requestModel,
         {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            ...(systemText
-              ? {
-                  systemInstruction: {
-                    parts: [{ text: systemText }]
-                  }
+          ...(systemText
+            ? {
+                systemInstruction: {
+                  parts: [{ text: systemText }]
                 }
-              : {}),
-            contents,
-            generationConfig: {
-              maxOutputTokens
-            }
-          }),
-          signal
-        }
+              }
+            : {}),
+          contents,
+          generationConfig: {
+            maxOutputTokens
+          }
+        },
+        signal
       );
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        const error = new Error(
-          data?.error?.message ||
-          `Gemini API вернул HTTP ${response.status}`
-        );
-
-        error.status = response.status;
-        throw error;
-      }
 
       const candidate = data.candidates?.[0];
 
@@ -2705,7 +2728,7 @@ async function askAI(messages) {
         console.warn(
           "Design Studio Gemini diagnostics:",
           JSON.stringify({
-            model: requestModel,
+            model: usedModel,
             maxOutputTokens,
             finishReason: candidate?.finishReason || null,
             promptFeedback: data?.promptFeedback || null,
@@ -3213,44 +3236,32 @@ async function translateImagePrompt(prompt, language = "ru-RU") {
     answer = await executeWithKeyRotation(
       pool,
       async (apiKey, { signal }) => {
-        const response = await fetchGeminiWithRetry(
-          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        const { data } = await requestGeminiWithFallback(
+          apiKey,
+          MODEL,
           {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: {
-                parts: [{
-                  text:
-                    "Translate the user's image description into concise, accurate English for an image model. " +
-                    "Preserve all requested objects, composition, style, colors and details. " +
-                    "If the prompt asks for visible words, signs, labels, captions or lettering, " +
-                    "preserve the exact requested wording and keep it in the user's selected language (" +
-                    (AI_LANGUAGE_NAMES[language] || "русском языке") + "). Never translate visible text into English. " +
-                    "Do not invent extra text. Return only the English visual prompt, with exact visible text clearly quoted."
-                }]
-              },
-              contents: [{
-                role: "user",
-                parts: [{ text: source }]
-              }],
-              generationConfig: {
-                temperature: 0.1,
-                maxOutputTokens: 512
-              }
-            }),
-            signal
-          }
+            systemInstruction: {
+              parts: [{
+                text:
+                  "Translate the user's image description into concise, accurate English for an image model. " +
+                  "Preserve all requested objects, composition, style, colors and details. " +
+                  "If the prompt asks for visible words, signs, labels, captions or lettering, " +
+                  "preserve the exact requested wording and keep it in the user's selected language (" +
+                  (AI_LANGUAGE_NAMES[language] || "русском языке") + "). Never translate visible text into English. " +
+                  "Do not invent extra text. Return only the English visual prompt, with exact visible text clearly quoted."
+              }]
+            },
+            contents: [{
+              role: "user",
+              parts: [{ text: source }]
+            }],
+            generationConfig: {
+              temperature: 0.1,
+              maxOutputTokens: 512
+            }
+          },
+          signal
         );
-
-        const data = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          const error = new Error(
-            data?.error?.message || `Gemini API вернул HTTP ${response.status}`
-          );
-          error.status = response.status;
-          throw error;
-        }
 
         const translated = (data.candidates?.[0]?.content?.parts || [])
           .filter(part => typeof part.text === "string")
