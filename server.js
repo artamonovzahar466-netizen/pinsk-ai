@@ -1,6 +1,5 @@
 
 
-
 "use strict";
 
 const express = require("express");
@@ -442,17 +441,52 @@ async function initializeDatabase() {
       ON design_projects(user_id, created_at DESC);
   `);
 
-  // Migrate legacy INTEGER timestamp columns to BIGINT.
-  // JavaScript Date.now() values are milliseconds (13 digits) and overflow INTEGER.
+  // Migrate every legacy millisecond timestamp used by Date.now() to BIGINT.
+  // CREATE TABLE IF NOT EXISTS does not alter columns in an existing database.
+  // Older Pinsk databases may still have these columns as INTEGER, which cannot
+  // store JavaScript millisecond timestamps (13 digits).
   await pool.query(`
-    ALTER TABLE design_projects
-      ALTER COLUMN created_at TYPE BIGINT
-      USING created_at::BIGINT;
-
-    ALTER TABLE design_usage
-      ALTER COLUMN last_started_at TYPE BIGINT
-      USING last_started_at::BIGINT;
+    DO $$
+    DECLARE
+      col RECORD;
+    BEGIN
+      FOR col IN
+        SELECT table_schema, table_name, column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'public'
+          AND data_type = 'integer'
+          AND (
+            (table_name = 'sessions' AND column_name = 'expires_at')
+            OR (table_name = 'email_verifications' AND column_name IN ('expires_at', 'last_sent_at'))
+            OR (table_name = 'password_resets' AND column_name IN ('expires_at', 'last_sent_at', 'verified_at'))
+            OR (table_name = 'design_projects' AND column_name = 'created_at')
+            OR (table_name = 'design_usage' AND column_name = 'last_started_at')
+          )
+      LOOP
+        EXECUTE format(
+          'ALTER TABLE %I.%I ALTER COLUMN %I TYPE BIGINT USING %I::BIGINT',
+          col.table_schema, col.table_name, col.column_name, col.column_name
+        );
+        RAISE NOTICE 'Pinsk migration: %.%.% -> BIGINT',
+          col.table_schema, col.table_name, col.column_name;
+      END LOOP;
+    END $$;
   `);
+
+  const timestampTypeCheck = await pool.query(`
+    SELECT table_name, column_name, data_type
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND (
+        (table_name = 'sessions' AND column_name = 'expires_at')
+        OR (table_name = 'email_verifications' AND column_name IN ('expires_at', 'last_sent_at'))
+        OR (table_name = 'password_resets' AND column_name IN ('expires_at', 'last_sent_at', 'verified_at'))
+        OR (table_name = 'design_projects' AND column_name = 'created_at')
+        OR (table_name = 'design_usage' AND column_name = 'last_started_at')
+      )
+    ORDER BY table_name, column_name
+  `);
+  console.log('Pinsk: типы timestamp-колонок PostgreSQL:', timestampTypeCheck.rows);
 
   await pool.query(`
     UPDATE users
