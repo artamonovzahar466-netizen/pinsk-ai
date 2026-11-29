@@ -1,4 +1,3 @@
-
 <!DOCTYPE html>
 <html lang="ru">
 <head>
@@ -13,7 +12,6 @@
 </head>
 <body>
   <div class="app">
-
     <aside class="sidebar" id="sidebar">
       <div class="brand">
         <div class="brand-icon">P</div>
@@ -21,40 +19,17 @@
         <span class="brand-ai">AI</span>
       </div>
 
-      <button class="new-chat" id="newChat" type="button">
-        ＋ Новый чат
-      </button>
+      <button class="new-chat" id="newChat" type="button">＋ Новый чат</button>
 
       <nav class="navigation">
         <div class="nav-label">Рабочее пространство</div>
-
-        <button class="nav-item active" data-page="chat" type="button">
-          ✧ <span>Чат</span>
-        </button>
-
-        <button class="nav-item" data-page="overview" type="button">
-          ◫ <span>Обзор</span>
-        </button>
-
-        <button class="nav-item" data-page="projects" type="button">
-          ▦ <span>Проекты</span>
-        </button>
-
-        <button class="nav-item" data-page="library" type="button">
-          ▤ <span>Библиотека</span>
-        </button>
-
-        <button class="nav-item" data-page="plugins" type="button">
-          ⌘ <span>Плагины</span>
-        </button>
-
-        <button class="nav-item" data-page="analysis" type="button">
-          ▥ <span>Анализ данных</span>
-        </button>
-
-        <button class="nav-item" data-page="studio" type="button">
-          ✦ <span>Студия дизайна</span>
-        </button>
+        <button class="nav-item active" data-page="chat" type="button">✧ <span>Чат</span></button>
+        <button class="nav-item" data-page="overview" type="button">◫ <span>Обзор</span></button>
+        <button class="nav-item" data-page="projects" type="button">▦ <span>Проекты</span></button>
+        <button class="nav-item" data-page="library" type="button">▤ <span>Библиотека</span></button>
+        <button class="nav-item" data-page="plugins" type="button">⌘ <span>Плагины</span></button>
+        <button class="nav-item" data-page="analysis" type="button">▥ <span>Анализ данных</span></button>
+        <button class="nav-item" data-page="studio" type="button">✦ <span>Студия дизайна</span></button>
       </nav>
 
       <div class="history-section">
@@ -63,97 +38,78 @@
       </div>
 
       <div class="sidebar-bottom">
-
         <div class="plan-card">
           <div class="plan-top">
             <span>Ваш тариф</span>
             <span class="free-badge">FREE</span>
           </div>
-
-          <div class="plan-description">
-            Попробуйте возможности Pinsk PRO
-          </div>
-
-          <button
-            id="upgradeButton"
-            class="upgrade-button"
-            type="button"
-          >
-            Улучшить тариф ↗
-          </button>
+          <div class="plan-description">Попробуйте возможности Pinsk PRO</div>
+          <button id="upgradeButton" class="upgrade-button" type="button">Улучшить тариф ↗</button>
         </div>
 
         <button class="profile" id="profileButton" type="button">
           <div class="avatar" id="avatar">U</div>
-
           <div class="profile-info">
             <strong id="profileName">Пользователь</strong>
             <small>Бесплатный план</small>
           </div>
-
           <span class="profile-menu">•••</span>
         </button>
-
       </div>
     </aside>
 
     <main class="main" id="main">
-
       <header class="topbar">
-        <button class="mobile-menu" id="mobileMenu" type="button">
-          ☰
-        </button>
-
-        <div class="topbar-title" id="pageTitle">
-          Pinsk AI
-        </div>
-
+        <button class="mobile-menu" id="mobileMenu" type="button">☰</button>
+        <div class="topbar-title" id="pageTitle">Pinsk AI</div>
         <div class="topbar-actions">
-          <button
-            class="icon-button"
-            id="settingsButton"
-            title="Настройки"
-            type="button"
-          >
-            ⚙
-          </button>
-
-          <button
-            class="top-upgrade"
-            id="topUpgrade"
-            type="button"
-          >
-            Перейти на PRO ↗
-          </button>
+          <button class="icon-button" id="settingsButton" title="Настройки" type="button">⚙</button>
+          <button class="top-upgrade" id="topUpgrade" type="button">Перейти на PRO ↗</button>
         </div>
       </header>
 
       <section class="workspace" id="workspace">
-
         <div id="pageView"></div>
 
-        <!-- Стартовый экран без предложенных подсказок -->
         <div class="welcome" id="welcome">
           <div class="welcome-symbol">✳</div>
-
           <h1>Чем могу помочь?</h1>
-
           <p>Я Pinsk — ваш интеллектуальный помощник.</p>
+
+          <div class="suggestions">
+            <button class="suggestion" data-prompt="Помоги мне написать текст" type="button">
+              <span>✎</span>
+              <strong>Написать текст</strong>
+              <small>Письма, статьи и идеи</small>
+            </button>
+
+            <button class="suggestion" data-prompt="Объясни сложную тему простыми словами" type="button">
+              <span>◈</span>
+              <strong>Объяснить тему</strong>
+              <small>Понятные ответы</small>
+            </button>
+
+            <button class="suggestion" data-prompt="Помоги написать программный код" type="button">
+              <span>⌘</span>
+              <strong>Написать код</strong>
+              <small>Программирование</small>
+            </button>
+
+            <button class="suggestion" data-prompt="Придумай интересную идею для проекта" type="button">
+              <span>✧</span>
+              <strong>Найти идею</strong>
+              <small>Творчество и проекты</small>
+            </button>
+          </div>
         </div>
 
         <div id="messages" class="messages"></div>
-
       </section>
 
       <footer class="composer-area" id="composerArea">
-
         <form class="composer" id="chatForm">
 
-          <div
-            id="selectedFiles"
-            class="selected-files"
-            aria-live="polite"
-          ></div>
+          <div id="selectedFiles" class="selected-files" aria-live="polite"></div>
 
           <textarea
             id="prompt"
@@ -163,24 +119,12 @@
           ></textarea>
 
           <div class="composer-tools">
-
             <div class="composer-left">
-
-              <button
-                type="button"
-                class="tool-button paperclip-button"
-                id="attachButton"
-                title="Прикрепить файл"
-                aria-label="Прикрепить файл"
-              >
+              <button type="button" class="tool-button paperclip-button" id="attachButton" title="Прикрепить файл" aria-label="Прикрепить файл">
                 <span class="paperclip-icon" aria-hidden="true">📎</span>
               </button>
 
-              <button
-                type="button"
-                class="tool-button"
-                id="reasoningButton"
-              >
+              <button type="button" class="tool-button" id="reasoningButton">
                 ◈ <span>Глубокое мышление</span>
               </button>
 
@@ -190,51 +134,27 @@
                 hidden
                 multiple
               >
-
             </div>
 
-            <button
-              type="submit"
-              class="send-button"
-              id="sendButton"
-              title="Отправить"
-            >
-              ↑
-            </button>
-
+            <button type="submit" class="send-button" id="sendButton" title="Отправить">↑</button>
           </div>
         </form>
 
-        <div class="disclaimer">
-          Pinsk может допускать ошибки. Проверяйте важную информацию.
-        </div>
-
+        <div class="disclaimer">Pinsk может допускать ошибки. Проверяйте важную информацию.</div>
       </footer>
 
     </main>
   </div>
 
-  <!-- Модальное окно -->
   <div class="modal-backdrop" id="modalBackdrop">
     <div class="modal" id="modal">
-
-      <button
-        class="modal-close"
-        id="modalClose"
-        type="button"
-      >
-        ×
-      </button>
-
+      <button class="modal-close" id="modalClose" type="button">×</button>
       <div id="modalContent"></div>
-
     </div>
   </div>
 
-  <!-- Уведомления -->
   <div class="toast" id="toast"></div>
 
   <script src="/app.js" defer></script>
-
 </body>
 </html>
