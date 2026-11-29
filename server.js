@@ -40,6 +40,8 @@ const PORT = process.env.PORT || 3000;
 // switching the application back to Gemini 3.8 or the deprecated 2.5 model.
 const MODEL = "gemini-3.5-flash-lite";
 const VISION_MODEL = "gemini-3.5-flash-lite";
+const OPENROUTER_WEBSITE_MODEL =
+  process.env.OPENROUTER_WEBSITE_MODEL || "anthropic/claude-sonnet-5.5";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CLOUDFLARE_ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "2b8f981543ffb8d68aace4fa3a205747";
@@ -3691,7 +3693,7 @@ function parseStudioProject(raw) {
   );
 
   // Поддерживаем обычные заголовки, Markdown-заголовки и **HTML:**.
-  // Groq иногда оформляет названия секций не так, как просит prompt.
+  // Claude иногда оформляет названия секций не так, как просит prompt.
   const sectionLabelPattern =
     /(?:^|\n)\s*(?:#{1,6}\s*)?(?:\*{1,2}\s*)?(HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)(?:\s*\([^\n)]*\))?\s*:?[ \t]*(?:\*{1,2})?\s*:?[ \t]*(?:\n|$)/i;
 
@@ -3793,7 +3795,7 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // GROQ PROMPT — DESIGN STUDIO
+    // OPENROUTER PROMPT — DESIGN STUDIO
     // ==========================================
 
     const websiteFiles = Array.isArray(req.files) ? req.files : [];
@@ -3801,7 +3803,7 @@ function parseStudioProject(raw) {
     if (imageFiles.length > 3) {
       if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
       return res.status(400).json({
-        error: "Groq может учитывать не более 3 изображений за один запрос. Удали лишние скриншоты и повтори."
+        error: "Claude Sonnet может учитывать не более 3 изображений за один запрос. Удали лишние скриншоты и повтори."
       });
     }
 
@@ -3852,7 +3854,7 @@ function parseStudioProject(raw) {
       "Код должен работать автономно в sandbox iframe без сборки. Не используй document.write. Не помещай CSS или JavaScript внутрь HTML-раздела. Не используй Markdown-ссылки в коде. " +
       "Верни проект ровно в трёх разделах с отдельными заголовками: HTML:, CSS:, JavaScript:. HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. Код можно обрамить соответствующими Markdown code fence. Не добавляй пояснений. Обязательно выведи все три раздела и полностью закончи каждый из них.";
 
-    let answer = await askGroqForWebsite([
+    let answer = await askOpenRouterForWebsite([
       {
         role: "system",
         content: systemPrompt
@@ -3881,7 +3883,7 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: Groq вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: Claude Sonnet вернул неверный или неполный ответ. Повторная генерация."
       );
 
       const retryInstruction =
@@ -3899,7 +3901,7 @@ function parseStudioProject(raw) {
           ]
         : retryInstruction + "\n\n" + websiteUserContent;
 
-      const retryAnswer = await askGroqForWebsite([
+      const retryAnswer = await askOpenRouterForWebsite([
         {
           role: "system",
           content: studioSystemInstruction
@@ -3926,11 +3928,11 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: Groq не вернул полноценный HTML/CSS-проект."
+        "Design Studio: Claude Sonnet не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Groq не смог создать полноценный сайт. Попробуй повторить запрос."
+        "Claude Sonnet не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -3986,7 +3988,7 @@ function parseStudioProject(raw) {
 
   } catch (error) {
     console.error(
-      "Design Studio Groq generation error:",
+      "Design Studio OpenRouter generation error:",
       error.message
     );
 
@@ -3999,15 +4001,15 @@ function parseStudioProject(raw) {
       : 500;
 
     const generationReason = status === 503
-      ? (error.message && /GROQ_API_KEY/i.test(error.message)
+      ? (error.message && /OPENROUTER_API_KEY/i.test(error.message)
           ? error.message
           : error.status === 429
             ? (error.retryAfterMs
-                ? "Groq временно ограничил генерацию из-за лимита токенов. Подожди " +
+                ? "OpenRouter временно ограничил генерацию из-за лимита. Подожди " +
                   Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
                   " сек. и повтори запрос."
-                : "Groq достиг лимита токенов в минуту. Подожди около минуты и повтори запрос.")
-            : "Groq временно недоступен (HTTP " +
+                : "OpenRouter достиг лимита запросов или токенов. Подожди около минуты и повтори запрос.")
+            : "OpenRouter временно недоступен (HTTP " +
               String(error.status || 503) +
               "). Попробуй ещё раз через минуту.")
       : (error.message || "Внутренняя ошибка сервера. Попробуй изменить описание.");
@@ -4080,62 +4082,26 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 
 // ==========================================
-// GROQ — DESIGN STUDIO WEBSITE GENERATION
-// Ordinary chat and data/PDF analysis remain on Gemini.
-// Free-tier protection: serialize requests and respect RPM/TPM limits.
+// OPENROUTER — CLAUDE SONNET FOR DESIGN STUDIO
+// Ordinary chat, data analysis and PDF processing remain on Gemini.
 // ==========================================
 
-let groqWebsiteQueue = Promise.resolve();
-let groqWebsiteLastRequestAt = 0;
-const GROQ_WEBSITE_MIN_INTERVAL_MS = 2200; // 27 requests/minute, below the 30 RPM limit
-const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 5500; // ориентир до ~22 000 символов кода; API принимает токены, не символы
+const OPENROUTER_WEBSITE_MAX_OUTPUT_TOKENS = 32000;
 
-async function runGroqWebsiteRequest(makeRequest) {
-  let release;
-  const previous = groqWebsiteQueue;
-  groqWebsiteQueue = new Promise(resolve => { release = resolve; });
-  await previous;
-
-  try {
-    const waitMs = Math.max(0, GROQ_WEBSITE_MIN_INTERVAL_MS - (Date.now() - groqWebsiteLastRequestAt));
-    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
-    groqWebsiteLastRequestAt = Date.now();
-    return await makeRequest();
-  } finally {
-    release();
-  }
-}
-
-function groqRetryDelayMs(response, errorData) {
-  const retryAfter = response.headers.get("retry-after");
-  if (retryAfter) {
-    const seconds = Number(retryAfter);
-    if (Number.isFinite(seconds)) return Math.max(1000, Math.min(seconds * 1000, 90000));
-    const dateDelay = Date.parse(retryAfter) - Date.now();
-    if (Number.isFinite(dateDelay) && dateDelay > 0) return Math.min(dateDelay, 90000);
-  }
-
-  const message = String(errorData?.error?.message || "");
-  const match = message.match(/retry\s+after\s+(\d+(?:\.\d+)?)\s*s/i);
-  if (match) {
-    // Groq uses a rolling TPM window; add a 1.5s margin to avoid retrying too early.
-    return Math.max(1500, Math.min(Number(match[1]) * 1000 + 1500, 90000));
-  }
-  return null;
-}
-
-async function askGroqForWebsite(messages) {
-  const apiKey = process.env.GROQ_API_KEY;
+async function askOpenRouterForWebsite(messages) {
+  const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
-    const error = new Error("Не задан GROQ_API_KEY в переменных окружения Render.");
+    const error = new Error(
+      "Не задан OPENROUTER_API_KEY в переменных окружения Render."
+    );
     error.status = 503;
     throw error;
   }
 
-  // GPT-OSS 120B: обычный текстовый ответ без вывода reasoning.
-  // Существующий Groq API key и весь остальной маршрут остаются без изменений.
+  const model = OPENROUTER_WEBSITE_MODEL;
+
   for (let attempt = 0; attempt < 2; attempt++) {
-    const retryMessages = attempt === 0
+    const requestMessages = attempt === 0
       ? messages
       : messages.map((message, index) => {
           if (index !== messages.length - 1 || message.role !== "user") {
@@ -4143,9 +4109,10 @@ async function askGroqForWebsite(messages) {
           }
 
           const retryInstruction =
-            "ВАЖНО: выведи обычный текстовый ответ, не JSON. " +
-            "Используй только заголовки HTML:, CSS:, JavaScript:. " +
-            "Не добавляй рассуждения и пояснения. Полностью закончи каждый раздел.";
+            "ВАЖНО: выведи полный обычный текстовый ответ без JSON. " +
+            "Используй только разделы HTML:, CSS:, JavaScript:. " +
+            "Не добавляй пояснений. Закончи все три раздела полностью, " +
+            "не обрывай HTML, CSS или JavaScript на середине.";
 
           if (typeof message.content === "string") {
             return {
@@ -4167,123 +4134,169 @@ async function askGroqForWebsite(messages) {
           return message;
         });
 
-    // Просим модель уложить готовый код примерно в 22 000 символов.
-    // Не обрезаем результат программно: это могло бы повредить HTML/CSS/JS.
-    const boundedMessages = retryMessages.map((message, index) => {
-      if (index !== retryMessages.length - 1 || message.role !== "user") return message;
-      const sizeInstruction =
-        "\n\nОГРАНИЧЕНИЕ ОБЪЁМА: итоговый код HTML, CSS и JavaScript вместе " +
-        "должен быть примерно до 22 000 символов. Это ориентир по символам, " +
-        "а не требование вывести ровно столько. Если нужно, упрощай оформление " +
-        "и сокращай повторяющийся код, но обязательно выведи все три раздела " +
-        "полностью и закрой все теги/скобки. Не обрывай код на середине.";
-      if (typeof message.content === "string") {
-        return { ...message, content: message.content + sizeInstruction };
-      }
-      if (Array.isArray(message.content)) {
-        return { ...message, content: [...message.content, { type: "text", text: sizeInstruction }] };
-      }
-      return message;
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+        "HTTP-Referer": "https://pinsk-ai.onrender.com",
+        "X-Title": "Pinsk AI Design Studio"
+      },
+      body: JSON.stringify({
+        model,
+        messages: requestMessages,
+        temperature: attempt === 0 ? 0.35 : 0.2,
+        max_tokens: OPENROUTER_WEBSITE_MAX_OUTPUT_TOKENS
+      }),
+      signal: AbortSignal.timeout(180000)
     });
 
-    const response = await runGroqWebsiteRequest(() =>
-      fetch("https://api.groq.com/openai/v1/chat/completions", {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({
-          model: "openai/gpt-oss-120b",
-          messages: boundedMessages,
-          temperature: attempt === 0 ? 0.35 : 0.2,
-          max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
-          response_format: { type: "text" },
-          reasoning_effort: "medium",
-          include_reasoning: false
-        }),
-        signal: AbortSignal.timeout(120000)
-      })
-    );
-
     const data = await response.json().catch(() => ({}));
+
     if (response.ok) {
       const choice = data?.choices?.[0] || {};
       const answer = choice?.message?.content;
-      console.log("Design Studio Groq response:", {
+      const textAnswer = typeof answer === "string"
+        ? answer.trim()
+        : Array.isArray(answer)
+          ? answer
+              .filter(part => part && (part.type === "text" || typeof part.text === "string"))
+              .map(part => String(part.text || ""))
+              .join("\n")
+              .trim()
+          : "";
+
+      console.log("Design Studio OpenRouter response:", {
         attempt: attempt + 1,
+        model: data?.model || model,
         finishReason: choice.finish_reason || null,
         promptTokens: data?.usage?.prompt_tokens ?? null,
         completionTokens: data?.usage?.completion_tokens ?? null,
-        answerLength: typeof answer === "string" ? answer.length : null
+        answerLength: textAnswer.length
       });
-      if (choice.finish_reason === "length") {
-        console.warn("Design Studio: Groq остановил генерацию по лимиту выходных токенов.");
-      }
-      if (typeof answer === "string" && answer.trim()) {
-        return answer.trim();
-      }
-      if (Array.isArray(answer)) {
-        const textAnswer = answer
-          .filter(part => part && (part.type === "text" || typeof part.text === "string"))
-          .map(part => String(part.text || ""))
-          .join("\n")
-          .trim();
-        if (textAnswer) return textAnswer;
+
+      if (choice.finish_reason === "length" && textAnswer) {
+        console.warn(
+          "Design Studio: Claude Sonnet достиг лимита первого ответа; запрашиваем продолжение кода."
+        );
+
+        const continuationResponse = await fetch(
+          "https://openrouter.ai/api/v1/chat/completions",
+          {
+            method: "POST",
+            headers: {
+              "Authorization": `Bearer ${apiKey}`,
+              "Content-Type": "application/json",
+              "HTTP-Referer": "https://pinsk-ai.onrender.com",
+              "X-Title": "Pinsk AI Design Studio"
+            },
+            body: JSON.stringify({
+              model,
+              messages: [
+                ...requestMessages,
+                { role: "assistant", content: textAnswer },
+                {
+                  role: "user",
+                  content:
+                    "Продолжи предыдущий ответ строго с того места, где он оборвался. " +
+                    "Не повторяй уже выведенный HTML или CSS. Если раздел HTML или CSS уже завершён, " +
+                    "продолжай следующий незавершённый раздел. Закончи весь JavaScript и все открытые конструкции. " +
+                    "Выведи только продолжение кода, без пояснений."
+                }
+              ],
+              temperature: 0.2,
+              max_tokens: 16000
+            }),
+            signal: AbortSignal.timeout(180000)
+          }
+        );
+
+        const continuationData = await continuationResponse.json().catch(() => ({}));
+        if (!continuationResponse.ok) {
+          const continuationError = new Error(
+            continuationData?.error?.message ||
+            `OpenRouter не смог продолжить ответ (HTTP ${continuationResponse.status}).`
+          );
+          continuationError.status = continuationResponse.status;
+          throw continuationError;
+        }
+
+        const continuationChoice = continuationData?.choices?.[0] || {};
+        const continuationContent = continuationChoice?.message?.content;
+        const continuationText = typeof continuationContent === "string"
+          ? continuationContent.trim()
+          : Array.isArray(continuationContent)
+            ? continuationContent
+                .filter(part => part && (part.type === "text" || typeof part.text === "string"))
+                .map(part => String(part.text || ""))
+                .join("\n")
+                .trim()
+            : "";
+
+        console.log("Design Studio OpenRouter continuation:", {
+          model: continuationData?.model || model,
+          finishReason: continuationChoice.finish_reason || null,
+          completionTokens: continuationData?.usage?.completion_tokens ?? null,
+          answerLength: continuationText.length
+        });
+
+        if (!continuationText) {
+          const continuationError = new Error(
+            "Claude Sonnet остановился на лимите ответа, а продолжение кода не получено. Повтори генерацию."
+          );
+          continuationError.status = 502;
+          throw continuationError;
+        }
+
+        if (continuationChoice.finish_reason === "length") {
+          const continuationError = new Error(
+            "Claude Sonnet превысил лимит даже при продолжении. Попробуй создать сайт в несколько этапов."
+          );
+          continuationError.status = 502;
+          throw continuationError;
+        }
+
+        return textAnswer + "\n" + continuationText;
       }
 
+      if (textAnswer) return textAnswer;
+
       const emptyError = new Error(
-        "Groq завершил запрос, но не вернул код сайта. Попробуй повторить запрос."
+        "OpenRouter завершил запрос, но Claude Sonnet не вернул код сайта."
       );
       emptyError.status = 502;
       throw emptyError;
     }
 
     const apiError = data?.error || {};
-    const code = String(apiError.code || "");
-    const failedGeneration = String(apiError.failed_generation || "");
-    console.error("Groq website API error:", {
+    const message = apiError.message || `OpenRouter API вернул HTTP ${response.status}`;
+    console.error("OpenRouter website API error:", {
       attempt: attempt + 1,
       status: response.status,
-      code,
-      failed_generation: failedGeneration.slice(0, 1200),
-      message: apiError.message || `Groq API вернул HTTP ${response.status}`
+      code: apiError.code || null,
+      message
     });
 
-    const canRetryFormat = attempt === 0 && response.status === 400 &&
-      (code === "json_validate_failed" || Boolean(failedGeneration));
-
-    // Retry a temporary 429 only when Groq supplies a short retry interval.
-    // Do not blindly retry daily/token quota exhaustion.
-    const rateLimitDelay = response.status === 429
-      ? groqRetryDelayMs(response, data)
-      : null;
-    const canRetryRateLimit = attempt === 0 && rateLimitDelay !== null;
-
-    if (canRetryFormat) continue;
-    if (canRetryRateLimit) {
-      console.warn(`Groq rate limit: waiting ${rateLimitDelay}ms before one retry.`);
-      await new Promise(resolve => setTimeout(resolve, rateLimitDelay));
+    // Повторяем только временную перегрузку/ограничение провайдера один раз.
+    if (attempt === 0 && [429, 502, 503, 504, 529].includes(response.status)) {
+      const retryAfterHeader = response.headers.get("retry-after");
+      const retryAfterSeconds = Number(retryAfterHeader);
+      const delayMs = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
+        ? Math.min(retryAfterSeconds * 1000, 15000)
+        : 2500;
+      await new Promise(resolve => setTimeout(resolve, delayMs));
       continue;
     }
 
-    const message = apiError.message || `Groq API вернул HTTP ${response.status}`;
-    const error = new Error(
-      response.status === 429
-        ? (rateLimitDelay === null
-            ? "Groq достиг лимита запросов или токенов. Автоматический повтор не выполнен, чтобы не расходовать лимит дальше. Проверь лимиты Groq и повтори позже."
-            : "Groq временно ограничил запрос. Повтори генерацию позже.")
-        : code === "json_validate_failed"
-          ? "Groq не смог завершить генерацию кода в допустимом формате даже после повторной попытки. Попробуй сократить описание сайта или повторить запрос."
-          : message
-    );
-    error.status = response.status === 400 ? 502 : response.status;
-    error.retryAfterMs = rateLimitDelay;
+    const error = new Error(message);
+    error.status = response.status;
     throw error;
   }
 
-  const retryError = new Error("Groq не смог завершить генерацию сайта. Попробуй ещё раз.");
-  retryError.status = 502;
+  const retryError = new Error(
+    "OpenRouter временно не смог завершить генерацию сайта. Попробуй ещё раз."
+  );
+  retryError.status = 503;
   throw retryError;
 }
 
