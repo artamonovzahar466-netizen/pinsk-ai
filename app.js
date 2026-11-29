@@ -1,5 +1,11 @@
 
 
+
+
+
+
+
+
 "use strict";
 
 /* =========================================
@@ -7,34 +13,6 @@
    ========================================= */
 
 const $ = id => document.getElementById(id);
-
-// Надёжная отправка запросов в Студии дизайна по Enter.
-// Обработчик делегированный и работает даже после повторной отрисовки раздела.
-if (!window.__pinskStudioEnterHandlerInstalled) {
-  window.__pinskStudioEnterHandlerInstalled = true;
-  document.addEventListener("keydown", event => {
-    const target = event.target;
-    if (
-      event.key !== "Enter" ||
-      event.shiftKey ||
-      event.isComposing ||
-      event.repeat ||
-      !target ||
-      !["studioWebsitePrompt", "studioImagePrompt"].includes(target.id)
-    ) {
-      return;
-    }
-
-    const form = target.closest("form");
-    const submitButton = form?.querySelector('button[type="submit"]');
-    if (!form || !submitButton) return;
-
-    // Enter отправляет форму; Shift+Enter оставляет обычный перенос строки.
-    event.preventDefault();
-    if (submitButton.disabled) return;
-    submitButton.click();
-  }, true);
-}
 
 const OWNER_EMAIL = "artamonovzahar466@gmail.com";
 const LIMITED_OWNER_EMAIL = "artomov.sergeij@gmail.com";
@@ -1423,10 +1401,73 @@ function addSelectedFiles(files) {
   renderAttachmentPreview();
 }
 
-function renderAttachmentPreview() {
-  // Используем контейнер, который уже находится в HTML внутри формы.
-  const container = $("selectedFiles");
+function installClipboardPaste() {
+  if (window.__pinskClipboardPasteInstalled) return;
+  window.__pinskClipboardPasteInstalled = true;
 
+  document.addEventListener("paste", event => {
+    const items = Array.from(event.clipboardData?.items || []);
+    const pastedImages = items
+      .filter(item => item.kind === "file" && /^image\/(png|jpeg|webp|gif)$/i.test(item.type))
+      .map(item => item.getAsFile())
+      .filter(Boolean);
+
+    if (!pastedImages.length) return;
+
+    event.preventDefault();
+    const stamp = Date.now();
+    const files = pastedImages.map((file, index) => {
+      const extension = file.type === "image/jpeg" ? "jpg" :
+        file.type === "image/webp" ? "webp" :
+        file.type === "image/gif" ? "gif" : "png";
+      return new File([file], `pinsk-screenshot-${stamp}-${index + 1}.${extension}`, {
+        type: file.type,
+        lastModified: stamp
+      });
+    });
+
+    // На странице анализа скриншот сразу становится выбранным файлом для Gemini.
+    if (currentPage === "analysis" && $("analysisFile")) {
+      const file = files[0];
+      if (file.size > 12 * 1024 * 1024) {
+        toast("Скриншот превышает ограничение 12 МБ.");
+        return;
+      }
+      selectedAnalysisFile = file;
+      const label = $("analysisFileName");
+      if (label) label.textContent = `Выбран скриншот из буфера обмена: ${file.name}`;
+      toast("Скриншот добавлен к анализу Gemini.");
+      return;
+    }
+
+    const before = selectedFiles.length;
+    addSelectedFiles(files);
+    const added = selectedFiles.length - before;
+    if (added > 0) {
+      if (currentPage === "studio" && studioActiveMode === "image") {
+        toast("Скриншот прикреплён. Его можно отправить в чат или использовать как референс сайта; генератор изображений работает по текстовому описанию.");
+      } else {
+        toast(added === 1
+          ? "Скриншот прикреплён. Его можно отправить в чат или использовать как референс сайта."
+          : `Скриншотов прикреплено: ${added}`);
+      }
+    }
+  });
+}
+
+function renderAttachmentPreview() {
+  // В чате используем штатный контейнер, в остальных разделах — общую панель вложений.
+  let container = $("selectedFiles");
+  if (container) $("pinskGlobalSelectedFiles")?.remove();
+  if (!container) container = $("pinskGlobalSelectedFiles");
+  if (!container && selectedFiles.length) {
+    if (!container) {
+      container = document.createElement("div");
+      container.id = "pinskGlobalSelectedFiles";
+      container.setAttribute("aria-live", "polite");
+      document.body.appendChild(container);
+    }
+  }
   if (!container) return;
 
   // Освобождаем старые URL изображений перед повторной отрисовкой.
@@ -1436,6 +1477,7 @@ function renderAttachmentPreview() {
 
   if (!selectedFiles.length) {
     container.style.display = "none";
+    if (container.id === "pinskGlobalSelectedFiles") container.remove();
     return;
   }
 
@@ -2055,6 +2097,7 @@ function renderPage(page) {
 
   renderPageContent(page);
   translateUI();
+  renderAttachmentPreview();
   $("sidebar")?.classList.remove("open");
   updateScrollToBottomButton();
 }
@@ -2330,7 +2373,32 @@ function renderStudio() {
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
   ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => {
-    $(id)?.addEventListener("input", saveStudioState);
+    const promptInput = $(id);
+    promptInput?.addEventListener("input", saveStudioState);
+    // Enter запускает отправку, Shift+Enter оставляет возможность переноса строки.
+    promptInput?.addEventListener("keydown", event => {
+      if (
+        event.key !== "Enter" ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.repeat
+      ) return;
+
+      // Enter отправляет запрос, Shift+Enter оставляет перенос строки.
+      event.preventDefault();
+      const form = promptInput.form;
+      if (!form) return;
+
+      const submitButton = form.querySelector('button[type="submit"]');
+      if (submitButton?.disabled) return;
+
+      if (typeof form.requestSubmit === "function") {
+        if (submitButton) form.requestSubmit(submitButton);
+        else form.requestSubmit();
+      } else if (submitButton) {
+        submitButton.click();
+      }
+    });
   });
   view.querySelectorAll("[data-studio-file]").forEach(button => button.addEventListener("click", () => setStudioEditorTab(button.dataset.studioFile)));
   if ($("studioCodeEditor")) {
@@ -2476,9 +2544,15 @@ async function generateStudioWebsite(event) {
   saveStudioState();
 
   try {
+    const websiteFiles = [...selectedFiles];
+    const formData = new FormData();
+    formData.append("prompt", prompt);
+    formData.append("language", language);
+    websiteFiles.forEach(file => formData.append("files", file, file.name));
+
     const data = await api("/api/design/generate", {
       method: "POST",
-      body: JSON.stringify({ prompt, language })
+      body: formData
     });
 
     const files = {
@@ -2493,6 +2567,7 @@ async function generateStudioWebsite(event) {
     studioActiveTab = "html";
     studioActiveMode = "website";
     saveStudioVersion(prompt, files);
+    if (websiteFiles.length) clearSelectedFiles();
     studioWebsiteTask.status = "done";
     studioWebsiteTask.finishedAt = Date.now();
     saveStudioState();
@@ -4526,6 +4601,39 @@ function installPinskUiFixes() {
       color: #fff;
     }
 
+    /* Общая панель вложений для вставленных скриншотов вне чата */
+    #pinskGlobalSelectedFiles {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 10050;
+      display: none;
+      flex-wrap: wrap;
+      gap: 9px;
+      max-width: min(560px, calc(100vw - 32px));
+      max-height: 180px;
+      overflow: auto;
+      padding: 10px;
+      border: 1px solid #514875;
+      border-radius: 14px;
+      background: rgba(25, 23, 34, .97);
+      box-shadow: 0 12px 36px rgba(0,0,0,.35);
+    }
+    #pinskGlobalSelectedFiles::before {
+      content: "Прикреплённые скриншоты и файлы";
+      width: 100%;
+      color: #c9c0ef;
+      font-size: 12px;
+    }
+    @media (max-width: 700px) {
+      #pinskGlobalSelectedFiles {
+        right: 10px;
+        left: 10px;
+        bottom: 12px;
+        max-width: none;
+      }
+    }
+
     /* Предпросмотр вложений */
     #selectedFiles {
       display: none;
@@ -4859,8 +4967,9 @@ async function init() {
   installPinskUiFixes();
   installUITranslations();
 
-  // Создаём единственный экран Drag & Drop.
+  // Создаём единственный экран Drag & Drop и глобальную вставку скриншотов.
   installDragAndDrop();
+  installClipboardPaste();
   installStudioNavigation();
 
   initEvents();
