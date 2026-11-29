@@ -1454,3 +1454,10 @@ button {
   }
 }
 
+/* Скрывать плавающее поле, когда открыта боковая панель */
+body:has(.sidebar.open) .composer-area,
+.app:has(.sidebar.open) .composer-area {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
