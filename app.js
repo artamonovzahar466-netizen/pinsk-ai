@@ -175,6 +175,8 @@ let activeChatController = null;
 let studioHistory = [];
 let studioActiveMode = "image";
 let studioWebsiteTask = null;
+let studioCurrentVersionId = null;
+let studioHistorySaveTimer = null;
 
 function studioStorageKey() {
   const account = String(currentUser?.email || currentUser?.id || "guest").toLowerCase();
@@ -200,6 +202,7 @@ function saveStudioState() {
     websitePrompt: $("studioWebsitePrompt")?.value ?? readStudioState().websitePrompt ?? "",
     imagePrompt: $("studioImagePrompt")?.value ?? readStudioState().imagePrompt ?? "",
     history: studioHistory.slice(0, 30),
+    currentVersionId: studioCurrentVersionId,
     savedAt: Date.now()
   };
   try { localStorage.setItem(studioStorageKey(), JSON.stringify(state)); }
@@ -215,23 +218,67 @@ function saveStudioVersion(prompt, files) {
     createdAt: Date.now()
   };
   studioHistory = [item, ...studioHistory.filter(entry => entry.id !== item.id)].slice(0, 30);
+  studioCurrentVersionId = item.id;
   saveStudioState();
   renderStudioHistory();
 
-  // Сохраняем историю в Supabase через сервер. Локальная копия остаётся
-  // резервной, поэтому история не пропадёт при временной недоступности API.
+  // Локальная копия сохраняется сразу; серверная — дополнительно в Supabase.
   api("/api/design/history", {
     method: "POST",
     body: JSON.stringify(item)
   }).catch(error => {
     console.warn("Не удалось синхронизировать историю сайтов:", error.message);
   });
+  return item;
+}
+
+function flushStudioHistorySave() {
+  if (!studioHistorySaveTimer) return;
+  clearTimeout(studioHistorySaveTimer);
+  studioHistorySaveTimer = null;
+
+  const item = studioHistory.find(entry => entry.id === studioCurrentVersionId);
+  if (!item) return;
+  api("/api/design/history", {
+    method: "POST",
+    body: JSON.stringify(item)
+  }).catch(error => {
+    console.warn("Не удалось сохранить изменения сайта на сервере:", error.message);
+  });
+}
+
+function persistEditedStudioVersion() {
+  const item = studioHistory.find(entry => entry.id === studioCurrentVersionId);
+  if (!item) {
+    saveStudioState();
+    return;
+  }
+
+  item.files = {
+    html: String(studioFiles.html || ""),
+    css: String(studioFiles.css || ""),
+    js: String(studioFiles.js || "")
+  };
+  item.updatedAt = Date.now();
+  saveStudioState();
+
+  if (studioHistorySaveTimer) clearTimeout(studioHistorySaveTimer);
+  studioHistorySaveTimer = setTimeout(() => {
+    studioHistorySaveTimer = null;
+    api("/api/design/history", {
+      method: "POST",
+      body: JSON.stringify(item)
+    }).catch(error => {
+      console.warn("Не удалось сохранить изменения сайта на сервере:", error.message);
+    });
+  }, 800);
 }
 
 function restoreStudioVersion(id) {
   const item = studioHistory.find(entry => entry.id === id);
   if (!item) return;
   studioFiles = { ...item.files };
+  studioCurrentVersionId = item.id;
   studioActiveTab = "html";
   studioActiveMode = "website";
   if ($("studioWebsitePrompt")) $("studioWebsitePrompt").value = item.prompt || "";
@@ -1944,7 +1991,10 @@ function getPageView() {
 }
 
 function renderPage(page) {
-  if (currentPage === "studio" && page !== "studio") saveStudioState();
+  if (currentPage === "studio" && page !== "studio") {
+    saveStudioState();
+    flushStudioHistorySave();
+  }
   closeModal();
 
   if (currentPage === "voice" && page !== "voice") stopVoice();
@@ -2197,6 +2247,7 @@ function renderStudio() {
   studioActiveTab = ["html", "css", "js"].includes(saved.activeTab) ? saved.activeTab : (studioActiveTab || "html");
   studioActiveMode = saved.activeMode === "website" ? "website" : "image";
   studioHistory = Array.isArray(saved.history) ? saved.history.slice(0, 30) : [];
+  studioCurrentVersionId = saved.currentVersionId || studioHistory[0]?.id || null;
   const hasWebsite = Boolean(studioFiles.html || studioFiles.css || studioFiles.js);
 
   view.innerHTML = `
@@ -2256,14 +2307,25 @@ function renderStudio() {
     // Enter запускает отправку, Shift+Enter оставляет возможность переноса строки.
     promptInput?.addEventListener("keydown", event => {
       if (
-        event.key === "Enter" &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        !event.repeat
-      ) {
-        event.preventDefault();
-        if (!promptInput.form || promptInput.form.querySelector("#studioWebsiteSubmit, #studioImageSubmit")?.disabled) return;
-        promptInput.form.requestSubmit();
+        event.key !== "Enter" ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.repeat
+      ) return;
+
+      // Enter отправляет запрос, Shift+Enter оставляет перенос строки.
+      event.preventDefault();
+      const form = promptInput.form;
+      if (!form) return;
+
+      const submitButton = form.querySelector('button[type="submit"]');
+      if (submitButton?.disabled) return;
+
+      if (typeof form.requestSubmit === "function") {
+        if (submitButton) form.requestSubmit(submitButton);
+        else form.requestSubmit();
+      } else if (submitButton) {
+        submitButton.click();
       }
     });
   });
@@ -2271,7 +2333,10 @@ function renderStudio() {
   if ($("studioCodeEditor")) {
     $("studioCodeEditor").value = studioFiles[studioActiveTab] || "";
     view.querySelectorAll("[data-studio-file]").forEach(button => button.classList.toggle("active", button.dataset.studioFile === studioActiveTab));
-    $("studioCodeEditor").addEventListener("input", () => { studioFiles[studioActiveTab] = $("studioCodeEditor").value; saveStudioState(); });
+    $("studioCodeEditor").addEventListener("input", () => {
+      studioFiles[studioActiveTab] = $("studioCodeEditor").value;
+      persistEditedStudioVersion();
+    });
   }
   if (hasWebsite) updateStudioPreview();
   $("studioUpdatePreview")?.addEventListener("click", updateStudioPreview);
@@ -2300,6 +2365,9 @@ async function loadStudioHistoryFromServer() {
     studioHistory = Array.from(merged.values())
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
       .slice(0, 30);
+    if (!studioCurrentVersionId || !studioHistory.some(item => item.id === studioCurrentVersionId)) {
+      studioCurrentVersionId = studioHistory[0]?.id || null;
+    }
     saveStudioState();
     renderStudioHistory();
   } catch (error) {
