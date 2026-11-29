@@ -4,9 +4,6 @@
 
 
 
-
-
-
 "use strict";
 
 const express = require("express");
@@ -40,8 +37,6 @@ const PORT = process.env.PORT || 3000;
 // switching the application back to Gemini 3.8 or the deprecated 2.5 model.
 const MODEL = "gemini-3.5-flash-lite";
 const VISION_MODEL = "gemini-3.5-flash-lite";
-const OPENROUTER_WEBSITE_MODEL =
-  process.env.OPENROUTER_WEBSITE_MODEL || "anthropic/claude-sonnet-5.5";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CLOUDFLARE_ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "2b8f981543ffb8d68aace4fa3a205747";
@@ -3795,7 +3790,7 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // OPENROUTER PROMPT — DESIGN STUDIO
+    // CLAUDE PROMPT — DESIGN STUDIO
     // ==========================================
 
     const websiteFiles = Array.isArray(req.files) ? req.files : [];
@@ -3803,7 +3798,7 @@ function parseStudioProject(raw) {
     if (imageFiles.length > 3) {
       if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
       return res.status(400).json({
-        error: "Claude Sonnet может учитывать не более 3 изображений за один запрос. Удали лишние скриншоты и повтори."
+        error: "Claude через OpenRouter может обработать не более 3 изображений за один запрос в текущей настройке. Удали лишние скриншоты и повтори."
       });
     }
 
@@ -3883,7 +3878,7 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: Claude Sonnet вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: Claude вернул неверный или неполный ответ. Повторная генерация."
       );
 
       const retryInstruction =
@@ -3928,11 +3923,11 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: Claude Sonnet не вернул полноценный HTML/CSS-проект."
+        "Design Studio: Claude не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Claude Sonnet не смог создать полноценный сайт. Попробуй повторить запрос."
+        "Claude не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -3996,8 +3991,8 @@ function parseStudioProject(raw) {
       await releaseMessage(req.user.id).catch(() => {});
     }
 
-    const status = [429, 502, 503, 504, 529].includes(error.status)
-      ? 503
+    const status = [402, 429, 502, 503, 504, 529].includes(error.status)
+      ? error.status
       : 500;
 
     const generationReason = status === 503
@@ -4005,10 +4000,10 @@ function parseStudioProject(raw) {
           ? error.message
           : error.status === 429
             ? (error.retryAfterMs
-                ? "OpenRouter временно ограничил генерацию из-за лимита. Подожди " +
+                ? "OpenRouter временно ограничил генерацию из-за лимита токенов. Подожди " +
                   Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
                   " сек. и повтори запрос."
-                : "OpenRouter достиг лимита запросов или токенов. Подожди около минуты и повтори запрос.")
+                : "OpenRouter достиг лимита токенов в минуту. Подожди около минуты и повтори запрос.")
             : "OpenRouter временно недоступен (HTTP " +
               String(error.status || 503) +
               "). Попробуй ещё раз через минуту.")
@@ -4082,14 +4077,40 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 
 // ==========================================
-// OPENROUTER — CLAUDE SONNET FOR DESIGN STUDIO
-// Ordinary chat, data analysis and PDF processing remain on Gemini.
+// OPENROUTER — DESIGN STUDIO WEBSITE GENERATION
+// Ordinary chat and data/PDF analysis remain on Gemini.
+// Design Studio uses Claude Sonnet through OpenRouter.
 // ==========================================
 
+let openRouterWebsiteQueue = Promise.resolve();
+let openRouterWebsiteLastRequestAt = 0;
+const OPENROUTER_WEBSITE_MIN_INTERVAL_MS = 1200;
 const OPENROUTER_WEBSITE_MAX_OUTPUT_TOKENS = 32000;
+const OPENROUTER_WEBSITE_MODEL = "anthropic/claude-sonnet-5.5";
+
+async function runOpenRouterWebsiteRequest(makeRequest) {
+  let release;
+  const previous = openRouterWebsiteQueue;
+  openRouterWebsiteQueue = new Promise(resolve => { release = resolve; });
+  await previous;
+
+  try {
+    const waitMs = Math.max(
+      0,
+      OPENROUTER_WEBSITE_MIN_INTERVAL_MS -
+        (Date.now() - openRouterWebsiteLastRequestAt)
+    );
+    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+    openRouterWebsiteLastRequestAt = Date.now();
+    return await makeRequest();
+  } finally {
+    release();
+  }
+}
 
 async function askOpenRouterForWebsite(messages) {
-  const apiKey = process.env.OPENROUTER_API_KEY;
+  const apiKey = String(process.env.OPENROUTER_API_KEY || "").trim();
+
   if (!apiKey) {
     const error = new Error(
       "Не задан OPENROUTER_API_KEY в переменных окружения Render."
@@ -4098,43 +4119,8 @@ async function askOpenRouterForWebsite(messages) {
     throw error;
   }
 
-  const model = OPENROUTER_WEBSITE_MODEL;
-
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const requestMessages = attempt === 0
-      ? messages
-      : messages.map((message, index) => {
-          if (index !== messages.length - 1 || message.role !== "user") {
-            return message;
-          }
-
-          const retryInstruction =
-            "ВАЖНО: выведи полный обычный текстовый ответ без JSON. " +
-            "Используй только разделы HTML:, CSS:, JavaScript:. " +
-            "Не добавляй пояснений. Закончи все три раздела полностью, " +
-            "не обрывай HTML, CSS или JavaScript на середине.";
-
-          if (typeof message.content === "string") {
-            return {
-              ...message,
-              content: message.content + "\n\n" + retryInstruction
-            };
-          }
-
-          if (Array.isArray(message.content)) {
-            return {
-              ...message,
-              content: [
-                ...message.content,
-                { type: "text", text: retryInstruction }
-              ]
-            };
-          }
-
-          return message;
-        });
-
-    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+  const response = await runOpenRouterWebsiteRequest(() =>
+    fetch("https://openrouter.ai/api/v1/chat/completions", {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${apiKey}`,
@@ -4143,161 +4129,79 @@ async function askOpenRouterForWebsite(messages) {
         "X-Title": "Pinsk AI Design Studio"
       },
       body: JSON.stringify({
-        model,
-        messages: requestMessages,
-        temperature: attempt === 0 ? 0.35 : 0.2,
-        max_tokens: OPENROUTER_WEBSITE_MAX_OUTPUT_TOKENS
+        model: OPENROUTER_WEBSITE_MODEL,
+        messages,
+        temperature: 0.35,
+        max_completion_tokens: OPENROUTER_WEBSITE_MAX_OUTPUT_TOKENS
       }),
       signal: AbortSignal.timeout(180000)
-    });
+    })
+  );
 
-    const data = await response.json().catch(() => ({}));
+  const data = await response.json().catch(() => ({}));
 
-    if (response.ok) {
-      const choice = data?.choices?.[0] || {};
-      const answer = choice?.message?.content;
-      const textAnswer = typeof answer === "string"
-        ? answer.trim()
-        : Array.isArray(answer)
-          ? answer
-              .filter(part => part && (part.type === "text" || typeof part.text === "string"))
-              .map(part => String(part.text || ""))
-              .join("\n")
-              .trim()
-          : "";
-
-      console.log("Design Studio OpenRouter response:", {
-        attempt: attempt + 1,
-        model: data?.model || model,
-        finishReason: choice.finish_reason || null,
-        promptTokens: data?.usage?.prompt_tokens ?? null,
-        completionTokens: data?.usage?.completion_tokens ?? null,
-        answerLength: textAnswer.length
-      });
-
-      if (choice.finish_reason === "length" && textAnswer) {
-        console.warn(
-          "Design Studio: Claude Sonnet достиг лимита первого ответа; запрашиваем продолжение кода."
-        );
-
-        const continuationResponse = await fetch(
-          "https://openrouter.ai/api/v1/chat/completions",
-          {
-            method: "POST",
-            headers: {
-              "Authorization": `Bearer ${apiKey}`,
-              "Content-Type": "application/json",
-              "HTTP-Referer": "https://pinsk-ai.onrender.com",
-              "X-Title": "Pinsk AI Design Studio"
-            },
-            body: JSON.stringify({
-              model,
-              messages: [
-                ...requestMessages,
-                { role: "assistant", content: textAnswer },
-                {
-                  role: "user",
-                  content:
-                    "Продолжи предыдущий ответ строго с того места, где он оборвался. " +
-                    "Не повторяй уже выведенный HTML или CSS. Если раздел HTML или CSS уже завершён, " +
-                    "продолжай следующий незавершённый раздел. Закончи весь JavaScript и все открытые конструкции. " +
-                    "Выведи только продолжение кода, без пояснений."
-                }
-              ],
-              temperature: 0.2,
-              max_tokens: 16000
-            }),
-            signal: AbortSignal.timeout(180000)
-          }
-        );
-
-        const continuationData = await continuationResponse.json().catch(() => ({}));
-        if (!continuationResponse.ok) {
-          const continuationError = new Error(
-            continuationData?.error?.message ||
-            `OpenRouter не смог продолжить ответ (HTTP ${continuationResponse.status}).`
-          );
-          continuationError.status = continuationResponse.status;
-          throw continuationError;
-        }
-
-        const continuationChoice = continuationData?.choices?.[0] || {};
-        const continuationContent = continuationChoice?.message?.content;
-        const continuationText = typeof continuationContent === "string"
-          ? continuationContent.trim()
-          : Array.isArray(continuationContent)
-            ? continuationContent
-                .filter(part => part && (part.type === "text" || typeof part.text === "string"))
-                .map(part => String(part.text || ""))
-                .join("\n")
-                .trim()
-            : "";
-
-        console.log("Design Studio OpenRouter continuation:", {
-          model: continuationData?.model || model,
-          finishReason: continuationChoice.finish_reason || null,
-          completionTokens: continuationData?.usage?.completion_tokens ?? null,
-          answerLength: continuationText.length
-        });
-
-        if (!continuationText) {
-          const continuationError = new Error(
-            "Claude Sonnet остановился на лимите ответа, а продолжение кода не получено. Повтори генерацию."
-          );
-          continuationError.status = 502;
-          throw continuationError;
-        }
-
-        if (continuationChoice.finish_reason === "length") {
-          const continuationError = new Error(
-            "Claude Sonnet превысил лимит даже при продолжении. Попробуй создать сайт в несколько этапов."
-          );
-          continuationError.status = 502;
-          throw continuationError;
-        }
-
-        return textAnswer + "\n" + continuationText;
-      }
-
-      if (textAnswer) return textAnswer;
-
-      const emptyError = new Error(
-        "OpenRouter завершил запрос, но Claude Sonnet не вернул код сайта."
-      );
-      emptyError.status = 502;
-      throw emptyError;
-    }
-
+  if (!response.ok) {
     const apiError = data?.error || {};
-    const message = apiError.message || `OpenRouter API вернул HTTP ${response.status}`;
+    const providerMessage =
+      apiError.message ||
+      data?.message ||
+      `OpenRouter API вернул HTTP ${response.status}`;
+
     console.error("OpenRouter website API error:", {
-      attempt: attempt + 1,
       status: response.status,
       code: apiError.code || null,
-      message
+      message: providerMessage
     });
 
-    // Повторяем только временную перегрузку/ограничение провайдера один раз.
-    if (attempt === 0 && [429, 502, 503, 504, 529].includes(response.status)) {
-      const retryAfterHeader = response.headers.get("retry-after");
-      const retryAfterSeconds = Number(retryAfterHeader);
-      const delayMs = Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0
-        ? Math.min(retryAfterSeconds * 1000, 15000)
-        : 2500;
-      await new Promise(resolve => setTimeout(resolve, delayMs));
-      continue;
-    }
-
-    const error = new Error(message);
+    const error = new Error(
+      response.status === 402
+        ? "На балансе OpenRouter недостаточно средств для генерации сайта. Пополни баланс и повтори запрос."
+        : response.status === 401
+          ? "OpenRouter отклонил API-ключ. Проверь OPENROUTER_API_KEY в Render."
+          : response.status === 429
+            ? "OpenRouter временно ограничил количество запросов. Подожди немного и повтори генерацию."
+            : providerMessage
+    );
     error.status = response.status;
     throw error;
   }
 
-  const retryError = new Error(
-    "OpenRouter временно не смог завершить генерацию сайта. Попробуй ещё раз."
+  const choice = data?.choices?.[0] || {};
+  const answer = choice?.message?.content;
+
+  console.log("Design Studio OpenRouter response:", {
+    model: data?.model || OPENROUTER_WEBSITE_MODEL,
+    finishReason: choice.finish_reason || null,
+    promptTokens: data?.usage?.prompt_tokens ?? null,
+    completionTokens: data?.usage?.completion_tokens ?? null,
+    answerLength: typeof answer === "string" ? answer.length : null
+  });
+
+  if (choice.finish_reason === "length") {
+    console.warn(
+      "Design Studio: Claude достиг установленного максимума выходных токенов."
+    );
+  }
+
+  if (typeof answer === "string" && answer.trim()) {
+    return answer.trim();
+  }
+
+  if (Array.isArray(answer)) {
+    const textAnswer = answer
+      .filter(part => part && (part.type === "text" || typeof part.text === "string"))
+      .map(part => String(part.text || ""))
+      .join("\n")
+      .trim();
+
+    if (textAnswer) return textAnswer;
+  }
+
+  const emptyError = new Error(
+    "OpenRouter завершил запрос, но Claude не вернул код сайта. Попробуй повторить запрос."
   );
-  retryError.status = 503;
-  throw retryError;
+  emptyError.status = 502;
+  throw emptyError;
 }
 
 // ==========================================
