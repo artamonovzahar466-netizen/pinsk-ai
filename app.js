@@ -1,14 +1,6 @@
 
 
 
-
-
-
-
-
-
-
-
 "use strict";
 
 /* =========================================
@@ -660,6 +652,97 @@ function showEmailVerification(email) {
   });
 }
 
+function showForgotPassword(initialEmail = "") {
+  let recoveryEmail = String(initialEmail || "").trim().toLowerCase();
+  let verifiedCode = "";
+
+  const renderRequest = (message = "") => {
+    showModal(`
+      <div class="auth-box">
+        <h2>Восстановление пароля</h2>
+        <p>Укажи email, привязанный к аккаунту Pinsk. Мы отправим шестизначный код.</p>
+        <label>Email</label>
+        <input id="recoveryEmail" type="email" autocomplete="email" placeholder="example@mail.com" value="${escapeHTML(recoveryEmail)}">
+        <button class="primary-button" id="recoverySendCode">Отправить код</button>
+        <p id="recoveryError" class="error-text">${escapeHTML(message)}</p>
+        <p class="auth-switch"><a href="#" id="recoveryBackLogin">Вернуться ко входу</a></p>
+      </div>
+    `);
+    $("recoveryBackLogin")?.addEventListener("click", e => { e.preventDefault(); showAuth("login"); });
+    $("recoverySendCode")?.addEventListener("click", async () => {
+      const email = $("recoveryEmail")?.value.trim().toLowerCase() || "";
+      const error = $("recoveryError");
+      const button = $("recoverySendCode");
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { error.textContent = "Введи правильный email."; return; }
+      button.disabled = true; button.textContent = "Отправка..."; error.textContent = "";
+      try {
+        const data = await api("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+        recoveryEmail = email;
+        renderVerify(data.message || "Если аккаунт существует, код отправлен на почту.");
+      } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Отправить код"; }
+    });
+  };
+
+  const renderVerify = (notice = "") => {
+    showModal(`
+      <div class="auth-box">
+        <h2>Проверь почту</h2>
+        <p>Введи код из письма, отправленного на <strong>${escapeHTML(recoveryEmail)}</strong>.</p>
+        <label>Шестизначный код</label>
+        <input id="recoveryCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+        <button class="primary-button" id="recoveryVerifyCode">Подтвердить код</button>
+        <p id="recoveryNotice" class="success-text">${escapeHTML(notice)}</p>
+        <p id="recoveryError" class="error-text"></p>
+        <p class="auth-switch"><a href="#" id="recoveryBackRequest">Изменить email / запросить код снова</a></p>
+      </div>
+    `);
+    $("recoveryBackRequest")?.addEventListener("click", e => { e.preventDefault(); renderRequest(); });
+    $("recoveryCode")?.addEventListener("input", e => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); });
+    $("recoveryVerifyCode")?.addEventListener("click", async () => {
+      const code = $("recoveryCode")?.value.trim() || "";
+      const error = $("recoveryError"); const button = $("recoveryVerifyCode");
+      if (!/^\d{6}$/.test(code)) { error.textContent = "Введи шестизначный код."; return; }
+      button.disabled = true; button.textContent = "Проверка..."; error.textContent = "";
+      try {
+        await api("/api/auth/verify-reset-code", { method: "POST", body: JSON.stringify({ email: recoveryEmail, code }) });
+        verifiedCode = code;
+        renderNewPassword();
+      } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Подтвердить код"; }
+    });
+  };
+
+  const renderNewPassword = () => {
+    showModal(`
+      <div class="auth-box">
+        <h2>Новый пароль</h2>
+        <p>Придумай новый пароль длиной не менее 8 символов.</p>
+        <label>Новый пароль</label>
+        <input id="recoveryPassword" type="password" autocomplete="new-password" placeholder="Новый пароль">
+        <label>Повтори пароль</label>
+        <input id="recoveryPasswordRepeat" type="password" autocomplete="new-password" placeholder="Повтори новый пароль">
+        <button class="primary-button" id="recoverySavePassword">Сохранить новый пароль</button>
+        <p id="recoveryError" class="error-text"></p>
+      </div>
+    `);
+    $("recoverySavePassword")?.addEventListener("click", async () => {
+      const password = $("recoveryPassword")?.value || "";
+      const passwordRepeat = $("recoveryPasswordRepeat")?.value || "";
+      const error = $("recoveryError"); const button = $("recoverySavePassword");
+      if (password.length < 8) { error.textContent = "Пароль должен содержать минимум 8 символов."; return; }
+      if (password !== passwordRepeat) { error.textContent = "Пароли не совпадают."; return; }
+      button.disabled = true; button.textContent = "Сохранение..."; error.textContent = "";
+      try {
+        const data = await api("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ email: recoveryEmail, code: verifiedCode, password, passwordRepeat }) });
+        toast(data.message || "Пароль успешно изменён.");
+        showAuth("login");
+        const emailInput = $("authEmail"); if (emailInput) emailInput.value = recoveryEmail;
+      } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Сохранить новый пароль"; }
+    });
+  };
+
+  renderRequest();
+}
+
 function showAuth(mode = "login") {
   const register = mode === "register";
 
@@ -685,6 +768,8 @@ function showAuth(mode = "login") {
 
       <p id="authError" class="error-text"></p>
 
+      ${!register ? `<p class="auth-switch"><a href="#" id="forgotPasswordLink">Забыли пароль?</a></p>` : ""}
+
       <p class="auth-switch">
         ${register ? "Уже есть аккаунт?" : "Нет аккаунта?"}
         <a href="#" id="authSwitch">${register ? "Войти" : "Регистрация"}</a>
@@ -695,6 +780,11 @@ function showAuth(mode = "login") {
   $("authSwitch")?.addEventListener("click", event => {
     event.preventDefault();
     showAuth(register ? "login" : "register");
+  });
+
+  $("forgotPasswordLink")?.addEventListener("click", event => {
+    event.preventDefault();
+    showForgotPassword($("authEmail")?.value || "");
   });
 
   const submit = async () => {
@@ -1511,12 +1601,8 @@ function isImageGenerationRequest(value) {
   // Упоминания изображения
   const image = /(?:^|[^\p{L}\p{N}_])(?:картин\p{L}*|изображен\p{L}*|иллюстрац\p{L}*|рисунк\p{L}*|арт\p{L}*|фото\p{L}*|обложк\p{L}*|постер\p{L}*|image|picture|illustration|artwork|poster|cover|wallpaper|logo)(?=$|[^\p{L}\p{N}_])/iu;
 
-  return ru.test(text) ||
-    ruReverse.test(text) ||
-    en.test(text) ||
-    enReverse.test(text) ||
-    directDrawing.test(text) ||
-    (action.test(text) && image.test(text));
+  return ru.test(text) || ruReverse.test(text) || en.test(text) || enReverse.test(text) ||
+    directDrawing.test(text) || (action.test(text) && image.test(text));
 }
 
 async function sendMessage(value, options = {}) {
@@ -1687,8 +1773,8 @@ function installComposerControls() {
 
   if (voiceButton && composerTools) {
     voiceButton.textContent = "🎙";
-    voiceButton.title = "Голосовой ввод";
-    voiceButton.setAttribute("aria-label", "Голосовой ввод");
+    voiceButton.title = "Начать диктовку";
+    voiceButton.setAttribute("aria-label", "Начать диктовку");
     voiceButton.classList.add("composer-mic-button");
     if (sendButton && voiceButton.parentElement !== composerTools) {
       composerTools.insertBefore(voiceButton, sendButton);
@@ -3063,11 +3149,18 @@ function startInlineVoice() {
     instance.lang = language;
     instance.continuous = false;
     instance.interimResults = false;
-    instance.onstart = () => $("voiceButton")?.classList.add("recording");
+    instance.onstart = () => {
+      const button = $("voiceButton");
+      button?.classList.add("recording");
+      if (button) { button.textContent = "■"; button.title = "Остановить диктовку"; button.setAttribute("aria-label", "Остановить диктовку"); }
+    };
     instance.onresult = event => {
-      const spoken = event.results[0][0].transcript;
-      if ($("prompt")) $("prompt").value = spoken;
-      sendMessage(spoken, { speak: true });
+      const spoken = Array.from(event.results || []).map(result => result[0]?.transcript || "").join("").trim();
+      const prompt = $("prompt");
+      if (prompt && spoken) {
+        prompt.value = [prompt.value.trim(), spoken].filter(Boolean).join(prompt.value.trim() ? " " : "");
+        prompt.dispatchEvent(new Event("input", { bubbles: true }));
+      }
     };
     instance.onerror = event => {
       if (event.error === "not-allowed") toast("Разреши доступ к микрофону в браузере.");
@@ -3075,7 +3168,9 @@ function startInlineVoice() {
     };
     instance.onend = () => {
       if (recognition === instance) recognition = null;
-      $("voiceButton")?.classList.remove("recording");
+      const button = $("voiceButton");
+      button?.classList.remove("recording");
+      if (button) { button.textContent = "🎙"; button.title = "Начать диктовку"; button.setAttribute("aria-label", "Начать диктовку"); }
     };
     instance.start();
   } catch (error) {
@@ -3090,7 +3185,9 @@ function stopInlineVoice() {
   const instance = recognition;
   recognition = null;
   try { instance.stop(); } catch (_) {}
-  $("voiceButton")?.classList.remove("recording");
+  const button = $("voiceButton");
+  button?.classList.remove("recording");
+  if (button) { button.textContent = "🎙"; button.title = "Начать диктовку"; button.setAttribute("aria-label", "Начать диктовку"); }
 }
 
 function startVoiceRecognition() {
@@ -3196,8 +3293,8 @@ function installVoiceButton() {
   button.type = "button";
   button.id = "voiceButton";
   button.className = "voice-inline-button";
-  button.title = "Голосовой режим";
-  button.setAttribute("aria-label", "Голосовой режим");
+  button.title = "Начать диктовку";
+  button.setAttribute("aria-label", "Начать диктовку");
   button.textContent = "🎙 Голосовой режим";
 
   button.addEventListener("click", () => {
@@ -3269,6 +3366,22 @@ function initEvents() {
       event.preventDefault();
       $("chatForm")?.requestSubmit();
     }
+  });
+
+  $("prompt")?.addEventListener("paste", event => {
+    const clipboardItems = Array.from(event.clipboardData?.items || []);
+    const images = clipboardItems
+      .filter(item => item.kind === "file" && item.type.startsWith("image/"))
+      .map(item => item.getAsFile())
+      .filter(Boolean);
+    if (!images.length) return;
+    event.preventDefault();
+    const files = images.map((file, index) => {
+      const extension = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      return new File([file], `screenshot-${Date.now()}-${index + 1}.${extension}`, { type: file.type, lastModified: Date.now() });
+    });
+    addSelectedFiles(files);
+    toast(files.length === 1 ? "Скриншот прикреплён. Можешь добавить сообщение и отправить." : `Скриншотов добавлено: ${files.length}`);
   });
 
   $("newChat")?.addEventListener("click", newChat);
@@ -4483,3 +4596,5 @@ if (document.readyState === "loading") {
 } else {
   init();
 }
+
+
