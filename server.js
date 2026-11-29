@@ -3418,11 +3418,51 @@ async function imageGenerationHandler(req, res) {
 
     const imagePrompt = await translateImagePrompt(prompt, language);
     const result = await generateCloudflareImage(imagePrompt);
+    const imageDataUrl = `data:${result.mimeType};base64,${result.data}`;
+
+    // Сохраняем изображение в messages, чтобы оно восстанавливалось
+    // при повторном открытии чата с любого устройства.
+    const conversationId = String(req.body.conversationId || crypto.randomUUID());
+    const conversationResult = await pool.query(`
+      SELECT id, user_id
+      FROM conversations
+      WHERE id = $1
+    `, [conversationId]);
+    const conversation = conversationResult.rows[0];
+
+    if (conversation && conversation.user_id !== req.user.id) {
+      return res.status(403).json({ error: "Нет доступа к этому чату." });
+    }
+
+    if (!conversation) {
+      await pool.query(`
+        INSERT INTO conversations (id, title, user_id)
+        VALUES ($1, $2, $3)
+      `, [conversationId, prompt.slice(0, 60) || "Создание изображения", req.user.id]);
+    }
+
+    await pool.query(`
+      INSERT INTO messages (conversation_id, role, content)
+      VALUES ($1, 'user', $2)
+    `, [conversationId, prompt]);
+
+    const savedImageMessage = JSON.stringify({
+      __pinskGeneratedImage: true,
+      text: result.text || "Изображение создано.",
+      image: imageDataUrl,
+      mimeType: result.mimeType
+    });
+
+    await pool.query(`
+      INSERT INTO messages (conversation_id, role, content)
+      VALUES ($1, 'assistant', $2)
+    `, [conversationId, savedImageMessage]);
 
     res.json({
       success: true,
+      conversationId,
       model: IMAGE_MODEL,
-      image: `data:${result.mimeType};base64,${result.data}`,
+      image: imageDataUrl,
       mimeType: result.mimeType,
       text: result.text,
       usage: await getUsage(req.user.id)
