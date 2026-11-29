@@ -4,6 +4,11 @@
 
 
 
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -3688,7 +3693,7 @@ function parseStudioProject(raw) {
   );
 
   // Поддерживаем обычные заголовки, Markdown-заголовки и **HTML:**.
-  // Claude иногда оформляет названия секций не так, как просит prompt.
+  // GLM иногда оформляет названия секций не так, как просит prompt.
   const sectionLabelPattern =
     /(?:^|\n)\s*(?:#{1,6}\s*)?(?:\*{1,2}\s*)?(HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)(?:\s*\([^\n)]*\))?\s*:?[ \t]*(?:\*{1,2})?\s*:?[ \t]*(?:\n|$)/i;
 
@@ -3790,7 +3795,7 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // CLAUDE PROMPT — DESIGN STUDIO
+    // GLM PROMPT — DESIGN STUDIO
     // ==========================================
 
     const websiteFiles = Array.isArray(req.files) ? req.files : [];
@@ -3798,7 +3803,7 @@ function parseStudioProject(raw) {
     if (imageFiles.length > 3) {
       if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
       return res.status(400).json({
-        error: "Claude через OpenRouter может обработать не более 3 изображений за один запрос в текущей настройке. Удали лишние скриншоты и повтори."
+        error: "GLM-5.3 Flash может обработать не более 3 изображений за один запрос в текущей настройке. Удали лишние скриншоты и повтори."
       });
     }
 
@@ -3849,7 +3854,7 @@ function parseStudioProject(raw) {
       "Код должен работать автономно в sandbox iframe без сборки. Не используй document.write. Не помещай CSS или JavaScript внутрь HTML-раздела. Не используй Markdown-ссылки в коде. " +
       "Верни проект ровно в трёх разделах с отдельными заголовками: HTML:, CSS:, JavaScript:. HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. Код можно обрамить соответствующими Markdown code fence. Не добавляй пояснений. Обязательно выведи все три раздела и полностью закончи каждый из них.";
 
-    let answer = await askOpenRouterForWebsite([
+    let answer = await askZaiForWebsite([
       {
         role: "system",
         content: systemPrompt
@@ -3878,7 +3883,7 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: Claude вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: GLM вернул неверный или неполный ответ. Повторная генерация."
       );
 
       const retryInstruction =
@@ -3896,7 +3901,7 @@ function parseStudioProject(raw) {
           ]
         : retryInstruction + "\n\n" + websiteUserContent;
 
-      const retryAnswer = await askOpenRouterForWebsite([
+      const retryAnswer = await askZaiForWebsite([
         {
           role: "system",
           content: studioSystemInstruction
@@ -3923,11 +3928,11 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: Claude не вернул полноценный HTML/CSS-проект."
+        "Design Studio: GLM не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Claude не смог создать полноценный сайт. Попробуй повторить запрос."
+        "GLM не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -3983,7 +3988,7 @@ function parseStudioProject(raw) {
 
   } catch (error) {
     console.error(
-      "Design Studio OpenRouter generation error:",
+      "Design Studio Z.ai generation error:",
       error.message
     );
 
@@ -3996,15 +4001,15 @@ function parseStudioProject(raw) {
       : 500;
 
     const generationReason = status === 503
-      ? (error.message && /OPENROUTER_API_KEY/i.test(error.message)
+      ? (error.message && /ZAI_API_KEY/i.test(error.message)
           ? error.message
           : error.status === 429
             ? (error.retryAfterMs
-                ? "OpenRouter временно ограничил генерацию из-за лимита токенов. Подожди " +
+                ? "Z.ai временно ограничил генерацию из-за лимита запросов. Подожди " +
                   Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
                   " сек. и повтори запрос."
-                : "OpenRouter достиг лимита токенов в минуту. Подожди около минуты и повтори запрос.")
-            : "OpenRouter временно недоступен (HTTP " +
+                : "Z.ai достиг лимита запросов. Подожди около минуты и повтори запрос.")
+            : "Z.ai временно недоступен (HTTP " +
               String(error.status || 503) +
               "). Попробуй ещё раз через минуту.")
       : (error.message || "Внутренняя ошибка сервера. Попробуй изменить описание.");
@@ -4077,62 +4082,73 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 
 // ==========================================
-// OPENROUTER — DESIGN STUDIO WEBSITE GENERATION
+// Z.AI GLM — DESIGN STUDIO WEBSITE GENERATION
 // Ordinary chat and data/PDF analysis remain on Gemini.
-// Design Studio uses Claude Sonnet through OpenRouter.
+// Design Studio uses GLM-5.3 directly through the Z.ai API.
+// For image references, GLM-5.3-Flash is used because it supports vision.
 // ==========================================
 
-let openRouterWebsiteQueue = Promise.resolve();
-let openRouterWebsiteLastRequestAt = 0;
-const OPENROUTER_WEBSITE_MIN_INTERVAL_MS = 1200;
-const OPENROUTER_WEBSITE_MAX_OUTPUT_TOKENS = 32000;
-const OPENROUTER_WEBSITE_MODEL = "anthropic/claude-sonnet-5.5";
+let zaiWebsiteQueue = Promise.resolve();
+let zaiWebsiteLastRequestAt = 0;
+const ZAI_WEBSITE_MIN_INTERVAL_MS = 1200;
+const ZAI_WEBSITE_MAX_OUTPUT_TOKENS = 32000;
+const ZAI_WEBSITE_MODEL = "glm-5.3";
+const ZAI_WEBSITE_VISION_MODEL = "glm-5.3-flash";
 
-async function runOpenRouterWebsiteRequest(makeRequest) {
+async function runZaiWebsiteRequest(makeRequest) {
   let release;
-  const previous = openRouterWebsiteQueue;
-  openRouterWebsiteQueue = new Promise(resolve => { release = resolve; });
+  const previous = zaiWebsiteQueue;
+  zaiWebsiteQueue = new Promise(resolve => { release = resolve; });
   await previous;
 
   try {
     const waitMs = Math.max(
       0,
-      OPENROUTER_WEBSITE_MIN_INTERVAL_MS -
-        (Date.now() - openRouterWebsiteLastRequestAt)
+      ZAI_WEBSITE_MIN_INTERVAL_MS -
+        (Date.now() - zaiWebsiteLastRequestAt)
     );
     if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
-    openRouterWebsiteLastRequestAt = Date.now();
+    zaiWebsiteLastRequestAt = Date.now();
     return await makeRequest();
   } finally {
     release();
   }
 }
 
-async function askOpenRouterForWebsite(messages) {
-  const apiKey = String(process.env.OPENROUTER_API_KEY || "").trim();
+async function askZaiForWebsite(messages) {
+  const apiKey = String(process.env.ZAI_API_KEY || "").trim();
 
   if (!apiKey) {
     const error = new Error(
-      "Не задан OPENROUTER_API_KEY в переменных окружения Render."
+      "Не задан ZAI_API_KEY в переменных окружения Render."
     );
     error.status = 503;
     throw error;
   }
 
-  const response = await runOpenRouterWebsiteRequest(() =>
-    fetch("https://openrouter.ai/api/v1/chat/completions", {
+  // GLM-5.3 — текстовая модель. Для запросов со скриншотами используем
+  // мультимодальную GLM-5.3-Flash, сохраняя поддержку референсов.
+  const hasImageReference = messages.some(message =>
+    Array.isArray(message?.content) &&
+    message.content.some(part => part?.type === "image_url" || part?.image_url)
+  );
+  const model = hasImageReference
+    ? ZAI_WEBSITE_VISION_MODEL
+    : ZAI_WEBSITE_MODEL;
+
+  const response = await runZaiWebsiteRequest(() =>
+    fetch("https://api.z.ai/api/paas/v4/chat/completions", {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-        "HTTP-Referer": "https://pinsk-ai.onrender.com",
-        "X-Title": "Pinsk AI Design Studio"
+        "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        model: OPENROUTER_WEBSITE_MODEL,
+        model,
         messages,
         temperature: 0.35,
-        max_completion_tokens: OPENROUTER_WEBSITE_MAX_OUTPUT_TOKENS
+        reasoning_effort: "high",
+        max_tokens: ZAI_WEBSITE_MAX_OUTPUT_TOKENS
       }),
       signal: AbortSignal.timeout(180000)
     })
@@ -4142,35 +4158,42 @@ async function askOpenRouterForWebsite(messages) {
 
   if (!response.ok) {
     const apiError = data?.error || {};
+    const providerCode = String(apiError.code || data?.code || "");
     const providerMessage =
       apiError.message ||
       data?.message ||
-      `OpenRouter API вернул HTTP ${response.status}`;
+      `Z.ai API вернул HTTP ${response.status}`;
 
-    console.error("OpenRouter website API error:", {
+    // Z.ai может сообщать об отсутствии средств кодом 1113 при HTTP 400.
+    const normalizedStatus =
+      (response.status === 400 && providerCode === "1113")
+        ? 402
+        : response.status;
+
+    console.error("Z.ai website API error:", {
       status: response.status,
-      code: apiError.code || null,
+      code: providerCode || null,
       message: providerMessage
     });
 
     const error = new Error(
-      response.status === 402
-        ? "На балансе OpenRouter недостаточно средств для генерации сайта. Пополни баланс и повтори запрос."
-        : response.status === 401
-          ? "OpenRouter отклонил API-ключ. Проверь OPENROUTER_API_KEY в Render."
-          : response.status === 429
-            ? "OpenRouter временно ограничил количество запросов. Подожди немного и повтори генерацию."
+      normalizedStatus === 402
+        ? "На балансе Z.ai недостаточно средств или API-пакета для генерации сайта. Проверь баланс и доступ к GLM-5.3."
+        : normalizedStatus === 401
+          ? "Z.ai отклонил API-ключ. Проверь ZAI_API_KEY в Render."
+          : normalizedStatus === 429
+            ? "Z.ai временно ограничил количество запросов. Подожди немного и повтори генерацию."
             : providerMessage
     );
-    error.status = response.status;
+    error.status = normalizedStatus;
     throw error;
   }
 
   const choice = data?.choices?.[0] || {};
   const answer = choice?.message?.content;
 
-  console.log("Design Studio OpenRouter response:", {
-    model: data?.model || OPENROUTER_WEBSITE_MODEL,
+  console.log("Design Studio Z.ai response:", {
+    model: data?.model || model,
     finishReason: choice.finish_reason || null,
     promptTokens: data?.usage?.prompt_tokens ?? null,
     completionTokens: data?.usage?.completion_tokens ?? null,
@@ -4179,7 +4202,7 @@ async function askOpenRouterForWebsite(messages) {
 
   if (choice.finish_reason === "length") {
     console.warn(
-      "Design Studio: Claude достиг установленного максимума выходных токенов."
+      "Design Studio: GLM достиг установленного максимума выходных токенов."
     );
   }
 
@@ -4198,7 +4221,7 @@ async function askOpenRouterForWebsite(messages) {
   }
 
   const emptyError = new Error(
-    "OpenRouter завершил запрос, но Claude не вернул код сайта. Попробуй повторить запрос."
+    "Z.ai завершил запрос, но GLM не вернул код сайта. Попробуй повторить запрос."
   );
   emptyError.status = 502;
   throw emptyError;
@@ -4497,4 +4520,5 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
+
 
