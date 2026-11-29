@@ -4287,5 +4287,4 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
-Вернуться к прежнему виду
-Ctrl+Shift+F
+
