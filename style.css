@@ -1389,71 +1389,73 @@ button {
   }
 }
 
+
 /* =========================================
-   PINSK — SIDEBAR И СКРЫТИЕ COMPOSER
+   PINSK — ПЛАВАЮЩЕЕ ПОЛЕ ВВОДА
    ========================================= */
 
-/* Скрываем плавающее поле, пока открыта боковая панель */
-.app:has(.sidebar.open) .composer-area {
-  display: none !important;
+.main {
+  position: relative !important;
+  overflow: hidden !important;
 }
 
-/* Полноценная прокрутка боковой панели */
-.sidebar {
-  height: 100dvh !important;
-  min-height: 0 !important;
-  overflow-y: auto !important;
-  overflow-x: hidden !important;
-  overscroll-behavior-y: contain;
-  scrollbar-gutter: stable;
+/* Область плавного исчезновения текста снизу */
+.main::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 145px;
+  z-index: 28;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(16, 16, 20, 0.72) 55%,
+    #101014 100%
+  );
 }
 
-/* История не должна мешать прокрутке до аккаунта */
-.history-section {
-  min-height: 0 !important;
-  flex: 1 1 auto !important;
+/* Само плавающее поле */
+.main .composer-area {
+  position: absolute !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  z-index: 30 !important;
+
+  width: 100% !important;
+  max-width: 850px !important;
+  margin: 0 auto !important;
+
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+
+  padding: 8px 20px 16px !important;
 }
 
-.history {
-  min-height: 0;
-}
-
-/* Нижний блок с тарифом и аккаунтом */
-.sidebar-bottom {
-  flex-shrink: 0 !important;
-  margin-top: auto !important;
-  padding-bottom: env(safe-area-inset-bottom);
+/* Текст может прокручиваться за полем */
+.main .workspace {
+  padding-bottom: 90px !important;
 }
 
 /* Мобильная версия */
 @media (max-width: 760px) {
-  .sidebar {
-    position: fixed !important;
-    top: 0 !important;
-    bottom: 0 !important;
-    left: -280px;
-    width: 260px;
-    height: 100dvh !important;
-    min-height: 0 !important;
-    overflow-y: auto !important;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior-y: contain;
-    padding-bottom: calc(16px + env(safe-area-inset-bottom)) !important;
+  .main::after {
+    height: 125px;
   }
 
-  .sidebar.open {
-    left: 0 !important;
+  .main .composer-area {
+    padding: 7px 10px calc(12px + env(safe-area-inset-bottom)) !important;
   }
 
-  .app:has(.sidebar.open) .main {
-    pointer-events: none;
-  }
-
-  .app:has(.sidebar.open) .sidebar {
-    pointer-events: auto;
+  .main .workspace {
+    padding-bottom: 80px !important;
   }
 }
-
+ 
 /* Скрывать плавающее поле, когда открыта боковая панель */
 body:has(.sidebar.open) .composer-area,
 .app:has(.sidebar.open) .composer-area {
