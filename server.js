@@ -1,5 +1,14 @@
 
 
+
+
+
+
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -539,85 +548,6 @@ function fileMime(file) {
   return types[extension] ||
     file.mimetype ||
     "application/octet-stream";
-}
-
-// Detect the real image format from its bytes instead of trusting the filename.
-// This prevents Groq from receiving a JPEG buffer labelled as PNG (or vice versa).
-function detectImageMime(buffer) {
-  if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
-
-  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
-    return "image/jpeg";
-  }
-  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))) {
-    return "image/png";
-  }
-  if (buffer.toString("ascii", 0, 4) === "RIFF" && buffer.toString("ascii", 8, 12) === "WEBP") {
-    return "image/webp";
-  }
-  if (buffer.toString("ascii", 0, 3) === "GIF") {
-    return "image/gif";
-  }
-  return null;
-}
-
-async function prepareImageForGroq(buffer) {
-  const mime = detectImageMime(buffer);
-  if (!mime) {
-    const error = new Error(
-      "Файл не распознан как корректное изображение. Открой его и пересохрани в JPG или PNG."
-    );
-    error.status = 422;
-    throw error;
-  }
-
-  // Keep the original encoded bytes. No native image library is required.
-  return { buffer, mime };
-}
-
-// Convert a scanned PDF into up to three JPEG page images for Groq Vision.
-// pdf-raster supports Node.js 24+ and returns encoded image buffers directly.
-async function prepareScannedPdfForGroq(file, parsedPdf) {
-  const pageCount = Math.max(1, Number(parsedPdf?.numpages) || 1);
-  const pageIndexes = Array.from(
-    { length: Math.min(pageCount, 3) },
-    (_, index) => index
-  );
-
-  try {
-    const { convert } = await import("pdf-raster");
-    const renderedPages = await convert(file.buffer, {
-      pages: pageIndexes,
-      dpi: 150,
-      outputFormat: "jpeg",
-      maxPixels: 12000000
-    });
-
-    const imageParts = renderedPages.map(page => ({
-      type: "image_url",
-      image_url: {
-        url: `data:${page.mimeType};base64,${page.data.toString("base64")}`
-      }
-    }));
-
-    if (!imageParts.length) {
-      throw new Error("В PDF не удалось получить изображения страниц.");
-    }
-
-    return {
-      imageParts,
-      pageCount,
-      analyzedPageCount: imageParts.length
-    };
-  } catch (error) {
-    console.error("Scanned PDF rendering error:", error.stack || error.message);
-    const pdfError = new Error(
-      "Не удалось преобразовать страницы PDF в изображения. Проверь, что PDF не повреждён и не защищён паролем."
-    );
-    pdfError.status = 422;
-    pdfError.cause = error;
-    throw pdfError;
-  }
 }
 
 
@@ -3609,7 +3539,7 @@ app.post(
 // DESIGN STUDIO — WEBSITE GENERATION
 // ==========================================
 
-app.post("/api/design/generate", auth, async (req, res) => {
+app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (req, res) => {
   let messageReserved = false;
 
   try {
@@ -3711,7 +3641,7 @@ function parseStudioProject(raw) {
     if (parsed) return parsed;
   } catch {}
 
-  // 2. Ищем JSON внутри пояснений Gemini.
+  // 2. Ищем JSON внутри пояснений модели.
   let depth = 0;
   let start = -1;
   let inString = false;
@@ -3853,8 +3783,52 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // GEMINI PROMPT — DESIGN STUDIO
+    // GROQ PROMPT — DESIGN STUDIO
     // ==========================================
+
+    const websiteFiles = Array.isArray(req.files) ? req.files : [];
+    const imageFiles = websiteFiles.filter(isImage);
+    if (imageFiles.length > 3) {
+      if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
+      return res.status(400).json({
+        error: "Groq может учитывать не более 3 изображений за один запрос. Удали лишние скриншоты и повтори."
+      });
+    }
+
+    const userParts = [{
+      type: "text",
+      text: "Создай полноценный сайт по этому заданию. Если приложены скриншоты или изображения, используй их как визуальные референсы: учитывай структуру, стиль, цвета и расположение элементов, но не копируй чужие логотипы без необходимости.\n\n" + prompt
+    }];
+
+    for (const file of websiteFiles) {
+      if (isImage(file)) {
+        const mime = fileMime(file);
+        if (!["image/png", "image/jpeg", "image/webp"].includes(mime)) {
+          if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
+          return res.status(400).json({
+            error: "Для референсов сайта используй PNG, JPG или WEBP."
+          });
+        }
+        userParts.push({
+          type: "image_url",
+          image_url: {
+            url: `data:${mime};base64,${file.buffer.toString("base64")}`
+          }
+        });
+      } else {
+        const extracted = await extractFileText(file);
+        if (extracted && extracted.trim()) {
+          userParts.push({
+            type: "text",
+            text: `\n\nСОДЕРЖИМОЕ ПРИЛОЖЕННОГО ФАЙЛА ${safeFileName(file.originalname)}:\n${extracted.slice(0, 30000)}`
+          });
+        }
+      }
+    }
+
+    const websiteUserContent = userParts.length === 1
+      ? userParts[0].text
+      : userParts;
 
     const systemPrompt =
       "Ты — senior frontend-разработчик и UI/UX-дизайнер Pinsk AI. " +
@@ -3873,14 +3847,14 @@ function parseStudioProject(raw) {
       "Заполни все три поля: html, css и js. " +
       "Если интерактивность не нужна, верни пустую строку js, но обязательно создай полный CSS.";
 
-    let answer = await askAI([
+    let answer = await askGroqForWebsite([
       {
         role: "system",
         content: systemPrompt
       },
       {
         role: "user",
-        content: "Создай сайт по этому заданию.\n\n" + prompt
+        content: websiteUserContent
       }
     ]);
 
@@ -3940,10 +3914,10 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: Gemini вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: Groq вернул неверный или неполный ответ. Повторная генерация."
       );
 
-      const retryAnswer = await askAI([
+      const retryAnswer = await askGroqForWebsite([
         {
           role: "system",
           content: studioSystemInstruction
@@ -3954,7 +3928,11 @@ function parseStudioProject(raw) {
             "Создай полноценный готовый сайт по заданию. " +
             "Не объясняй, как его сделать. Верни сам проект в JSON. " +
             "Обязательно создай HTML и полный CSS.\n\n" +
-            prompt
+            (typeof websiteUserContent === "string"
+              ? websiteUserContent
+              : websiteUserContent.map(part => part.type === "text"
+                ? { type: "text", text: part.text }
+                : part).filter(Boolean))
         }
       ]);
 
@@ -3967,11 +3945,11 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: Gemini не вернул полноценный HTML/CSS-проект."
+        "Design Studio: Groq не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Gemini не смог создать полноценный сайт. Попробуй повторить запрос."
+        "Groq не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -4027,7 +4005,7 @@ function parseStudioProject(raw) {
 
   } catch (error) {
     console.error(
-      "Design Studio generation error:",
+      "Design Studio Groq generation error:",
       error.message
     );
 
@@ -4041,9 +4019,11 @@ function parseStudioProject(raw) {
 
     return res.status(status).json({
       error: status === 503
-        ? "Gemini временно перегружен (HTTP " +
-          String(error.status || 503) +
-          "). Попробуй ещё раз через минуту."
+        ? (error.message && /GROQ_API_KEY/i.test(error.message)
+            ? error.message
+            : "Groq временно недоступен (HTTP " +
+              String(error.status || 503) +
+              "). Попробуй ещё раз через минуту.")
         : error.message || "Не удалось создать сайт. Попробуй изменить описание."
     });
   }
@@ -4111,11 +4091,11 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 
 // ==========================================
-// GROQ — DATA ANALYSIS ONLY
-// Chat and Design Studio continue to use Gemini.
+// GROQ — DESIGN STUDIO WEBSITE GENERATION
+// Data analysis and ordinary chat remain on Gemini.
 // ==========================================
 
-async function askGroqForAnalysis(systemText, userContent) {
+async function askGroqForWebsite(messages) {
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
     const error = new Error("Не задан GROQ_API_KEY в переменных окружения Render.");
@@ -4131,13 +4111,12 @@ async function askGroqForAnalysis(systemText, userContent) {
     },
     body: JSON.stringify({
       model: "qwen/qwen3.8-27b",
-      messages: [
-        { role: "system", content: systemText },
-        { role: "user", content: userContent }
-      ],
+      messages,
       temperature: 0.2,
-      max_tokens: 4096
-    })
+      max_completion_tokens: 14000,
+      response_format: { type: "json_object" }
+    }),
+    signal: AbortSignal.timeout(120000)
   });
 
   const data = await response.json().catch(() => ({}));
@@ -4150,7 +4129,9 @@ async function askGroqForAnalysis(systemText, userContent) {
 
   const answer = data?.choices?.[0]?.message?.content;
   if (typeof answer !== "string" || !answer.trim()) {
-    throw new Error("Groq не вернул текстовый результат анализа.");
+    const error = new Error("Groq не вернул код сайта. Попробуй повторить запрос.");
+    error.status = 502;
+    throw error;
   }
   return answer.trim();
 }
@@ -4170,44 +4151,17 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
 
     if (file) {
       if (isImage(file)) {
-        const preparedImage = await prepareImageForGroq(file.buffer);
+        const mime = fileMime(file);
         userContent = [
-          {
-            type: "text",
-            text: question + "\n\nВнимательно проанализируй прикреплённое изображение: прочитай текст, таблицы и подписи, если они видны."
-          },
-          {
-            type: "image_url",
-            image_url: {
-              url: `data:${preparedImage.mime};base64,${preparedImage.buffer.toString("base64")}`
-            }
-          }
+          { type: "text", text: question + "\n\nВнимательно проанализируй прикреплённое изображение: прочитай текст, таблицы и подписи, если они видны." },
+          { type: "image_url", image_url: { url: `data:${mime};base64,${file.buffer.toString("base64")}` } }
         ];
       } else if (path.extname(file.originalname).toLowerCase() === ".pdf") {
-        let parsedPdf = null;
-        try {
-          parsedPdf = await pdfParse(file.buffer);
-          content = parsedPdf.text || "";
-        } catch (pdfError) {
-          console.warn("PDF text extraction fallback:", pdfError.message);
+        try { content = await extractFileText(file); } catch (pdfError) { console.warn("PDF text extraction fallback:", pdfError.message); }
+        if (!content.trim()) {
+          return res.status(422).json({ error: "Не удалось извлечь текст из PDF. Если это скан без текстового слоя, сохрани страницы как изображения и загрузи их отдельно." });
         }
-
-        if (content.trim()) {
-          userContent = question + "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) + "\n\nИзвлечённый текст:\n" + content;
-        } else {
-          const scannedPdf = await prepareScannedPdfForGroq(file, parsedPdf);
-          const pageNotice = scannedPdf.pageCount > scannedPdf.analyzedPageCount
-            ? `\n\nВ PDF ${scannedPdf.pageCount} страниц. За один запрос проанализированы первые ${scannedPdf.analyzedPageCount} страницы.`
-            : `\n\nКоличество страниц PDF: ${scannedPdf.pageCount}.`;
-
-          userContent = [
-            {
-              type: "text",
-              text: question + "\n\nЭто PDF-скан без извлекаемого текстового слоя. Проанализируй изображения страниц, распознай текст, таблицы и подписи." + pageNotice
-            },
-            ...scannedPdf.imageParts
-          ];
-        }
+        userContent = question + "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) + "\n\nИзвлечённый текст:\n" + content;
       } else {
         content = await extractFileText(file);
         if (!content.trim()) {
@@ -4234,33 +4188,25 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
       "Находи ошибки, тенденции, сравнения и делай выводы. Не выдумывай отсутствующие значения. " +
       "Если часть файла не удалось прочитать, прямо укажи это.";
 
-    // Groq Free has a limited tokens-per-minute budget; keep large extracted
-    // documents within a practical request size and disclose truncation.
-    let groqUserContent = userContent;
-    if (typeof groqUserContent === "string" && groqUserContent.length > 24000) {
-      groqUserContent = groqUserContent.slice(0, 24000) +
-        "\n\n[ТЕКСТ СОКРАЩЁН: для одного запроса Groq передана первая часть документа.]";
-    }
-
-    const answer = await askGroqForAnalysis(analysisSystemPrompt, groqUserContent);
+    // Анализ документов и изображений остаётся на Gemini.
+    const answer = await askAI([
+      { role: "system", content: analysisSystemPrompt },
+      { role: "user", content: userContent }
+    ]);
 
     res.json({ success: true, answer, file: file ? safeFileName(file.originalname) : null });
   } catch (error) {
     console.error("Data analysis error:", error.stack || error.message);
     const status = error instanceof multer.MulterError
       ? 400
-      : Number.isInteger(error.status)
-        ? ([429, 529].includes(error.status) ? 503 : error.status)
-        : 500;
+      : ([429, 502, 503, 504, 529].includes(error.status) ? 503 : 500);
     res.status(status).json({
       error: error instanceof multer.MulterError
         ? "Ошибка загрузки файла: " + error.message
-        : status === 422
-          ? error.message
-          : status === 503
-          ? (error.message && /GROQ_API_KEY/i.test(error.message)
+        : status === 503
+          ? (error.message && /Gemini|API_KEY/i.test(error.message)
               ? error.message
-              : "Groq временно ограничил запрос (лимит или перегрузка). Попробуй позже.")
+              : "Gemini временно перегружен или ограничил запрос. Попробуй позже.")
           : "Не удалось выполнить анализ файла: " + (error.message || "внутренняя ошибка сервера")
     });
   }
@@ -4393,4 +4339,3 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
-
