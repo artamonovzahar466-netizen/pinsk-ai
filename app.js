@@ -1,6 +1,14 @@
 
 
 
+
+
+
+
+
+
+
+
 "use strict";
 
 /* =========================================
@@ -1487,7 +1495,6 @@ function createLoadingMessage(text = "Pinsk думает...") {
 
 
 function isImageGenerationRequest(value) {
-  const text = String(value || "").trim().toLowerCase();
   const text = String(value || "").trim();
   if (!text) return false;
 
@@ -1504,8 +1511,11 @@ function isImageGenerationRequest(value) {
   // Упоминания изображения
   const image = /(?:^|[^\p{L}\p{N}_])(?:картин\p{L}*|изображен\p{L}*|иллюстрац\p{L}*|рисунк\p{L}*|арт\p{L}*|фото\p{L}*|обложк\p{L}*|постер\p{L}*|image|picture|illustration|artwork|poster|cover|wallpaper|logo)(?=$|[^\p{L}\p{N}_])/iu;
 
-  return ru.test(text) || ruReverse.test(text) || en.test(text) || enReverse.test(text);
-  return directDrawing.test(text) ||
+  return ru.test(text) ||
+    ruReverse.test(text) ||
+    en.test(text) ||
+    enReverse.test(text) ||
+    directDrawing.test(text) ||
     (action.test(text) && image.test(text));
 }
 
