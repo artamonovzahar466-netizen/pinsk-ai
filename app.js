@@ -174,6 +174,7 @@ let studioActiveTab = "html";
 let activeChatController = null;
 let studioHistory = [];
 let studioActiveMode = "image";
+let studioWebsiteTask = null;
 
 function studioStorageKey() {
   const account = String(currentUser?.email || currentUser?.id || "guest").toLowerCase();
@@ -196,8 +197,8 @@ function saveStudioState() {
     files: studioFiles,
     activeTab: studioActiveTab,
     activeMode: studioActiveMode,
-    websitePrompt: $("studioWebsitePrompt")?.value || "",
-    imagePrompt: $("studioImagePrompt")?.value || "",
+    websitePrompt: $("studioWebsitePrompt")?.value ?? readStudioState().websitePrompt ?? "",
+    imagePrompt: $("studioImagePrompt")?.value ?? readStudioState().imagePrompt ?? "",
     history: studioHistory.slice(0, 30),
     savedAt: Date.now()
   };
@@ -213,10 +214,18 @@ function saveStudioVersion(prompt, files) {
     files: { html: String(files.html || ""), css: String(files.css || ""), js: String(files.js || "") },
     createdAt: Date.now()
   };
-  studioHistory.unshift(item);
-  studioHistory = studioHistory.slice(0, 10);
+  studioHistory = [item, ...studioHistory.filter(entry => entry.id !== item.id)].slice(0, 30);
   saveStudioState();
   renderStudioHistory();
+
+  // Сохраняем историю в Supabase через сервер. Локальная копия остаётся
+  // резервной, поэтому история не пропадёт при временной недоступности API.
+  api("/api/design/history", {
+    method: "POST",
+    body: JSON.stringify(item)
+  }).catch(error => {
+    console.warn("Не удалось синхронизировать историю сайтов:", error.message);
+  });
 }
 
 function restoreStudioVersion(id) {
@@ -2187,7 +2196,7 @@ function renderStudio() {
   };
   studioActiveTab = ["html", "css", "js"].includes(saved.activeTab) ? saved.activeTab : (studioActiveTab || "html");
   studioActiveMode = saved.activeMode === "website" ? "website" : "image";
-  studioHistory = Array.isArray(saved.history) ? saved.history.slice(0, 10) : [];
+  studioHistory = Array.isArray(saved.history) ? saved.history.slice(0, 30) : [];
   const hasWebsite = Boolean(studioFiles.html || studioFiles.css || studioFiles.js);
 
   view.innerHTML = `
@@ -2219,6 +2228,18 @@ function renderStudio() {
 
   if ($("studioWebsitePrompt")) $("studioWebsitePrompt").value = saved.websitePrompt || "";
   if ($("studioImagePrompt")) $("studioImagePrompt").value = saved.imagePrompt || "";
+  if (studioWebsiteTask?.status === "running") {
+    const button = $("studioWebsiteSubmit");
+    if (button) { button.disabled = true; button.textContent = "Генерирую..."; }
+    if ($("studioWebsiteStatus")) {
+      const elapsed = Math.max(0, Math.floor((Date.now() - studioWebsiteTask.startedAt) / 1000));
+      $("studioWebsiteStatus").textContent = `Pinsk продолжает создавать сайт в фоне. Прошло ${elapsed} сек.`;
+    }
+  } else if (studioWebsiteTask?.status === "done" && $("studioWebsiteStatus")) {
+    $("studioWebsiteStatus").textContent = "Сайт готов. Проект сохранён в истории Студии.";
+  } else if (studioWebsiteTask?.status === "error" && $("studioWebsiteStatus")) {
+    $("studioWebsiteStatus").textContent = studioWebsiteTask.error || "Не удалось создать сайт.";
+  }
   const modeButtons = view.querySelectorAll("[data-studio-mode]");
   modeButtons.forEach(button => button.addEventListener("click", () => {
     studioActiveMode = button.dataset.studioMode;
@@ -2241,7 +2262,7 @@ function renderStudio() {
         !event.repeat
       ) {
         event.preventDefault();
-        if (!promptInput.form || promptInput.form.querySelector("button[type='submit']")?.disabled) return;
+        if (!promptInput.form || promptInput.form.querySelector("#studioWebsiteSubmit, #studioImageSubmit")?.disabled) return;
         promptInput.form.requestSubmit();
       }
     });
@@ -2258,6 +2279,32 @@ function renderStudio() {
   $("studioDownloadAll")?.addEventListener("click", downloadStudioProject);
   renderStudioHistory();
   saveStudioState();
+  loadStudioHistoryFromServer();
+}
+
+async function loadStudioHistoryFromServer() {
+  try {
+    const data = await api("/api/design/history");
+    const remote = Array.isArray(data.projects) ? data.projects.map(item => ({
+      id: String(item.id),
+      title: String(item.title || "Сайт"),
+      prompt: String(item.prompt || ""),
+      files: { html: String(item.html || ""), css: String(item.css || ""), js: String(item.js || "") },
+      createdAt: Number(item.createdAt) || Date.now()
+    })) : [];
+
+    const merged = new Map();
+    [...remote, ...studioHistory].forEach(item => {
+      if (item?.id && item?.files?.html) merged.set(item.id, item);
+    });
+    studioHistory = Array.from(merged.values())
+      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
+      .slice(0, 30);
+    saveStudioState();
+    renderStudioHistory();
+  } catch (error) {
+    console.warn("История сайтов пока доступна из локального сохранения:", error.message);
+  }
 }
 
 function renderStudioHistory() {
@@ -2344,13 +2391,18 @@ async function generateStudioWebsite(event) {
   const status = $("studioWebsiteStatus");
   const button = $("studioWebsiteSubmit");
   if (!prompt) {
-    status.textContent = "Опиши сайт, который нужно создать.";
+    if (status) status.textContent = "Опиши сайт, который нужно создать.";
+    return;
+  }
+  if (studioWebsiteTask?.status === "running") {
+    toast("Pinsk уже создаёт сайт. Дождись завершения текущей генерации.");
     return;
   }
 
-  button.disabled = true;
-  button.textContent = "Генерирую...";
-  status.textContent = "Pinsk проектирует интерфейс и пишет код...";
+  studioWebsiteTask = { id: makeId(), status: "running", prompt, startedAt: Date.now(), error: "" };
+  if (button) { button.disabled = true; button.textContent = "Генерирую..."; }
+  if (status) status.textContent = "Pinsk проектирует интерфейс и пишет код. Генерация продолжится, даже если ты перейдёшь в другой раздел.";
+  saveStudioState();
 
   try {
     const data = await api("/api/design/generate", {
@@ -2358,27 +2410,56 @@ async function generateStudioWebsite(event) {
       body: JSON.stringify({ prompt, language })
     });
 
-    studioFiles = {
+    const files = {
       html: String(data.html || ""),
       css: String(data.css || ""),
       js: String(data.js || "")
     };
-    if (!studioFiles.html) throw new Error("ИИ не вернул HTML-код. Попробуй уточнить запрос.");
+    if (!files.html) throw new Error("ИИ не вернул HTML-код. Попробуй уточнить запрос.");
 
-    $("studioWorkspace").hidden = false;
+    // Сохраняем результат в глобальном состоянии независимо от открытой страницы.
+    studioFiles = files;
     studioActiveTab = "html";
-    $("studioCodeEditor").value = studioFiles.html;
-    document.querySelectorAll("[data-studio-file]").forEach(tab => {
-      tab.classList.toggle("active", tab.dataset.studioFile === "html");
-    });
-    updateStudioPreview();
-    saveStudioVersion(prompt, studioFiles);
-    status.textContent = "Сайт создан. Проект сохранён в истории Студии. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
+    studioActiveMode = "website";
+    saveStudioVersion(prompt, files);
+    studioWebsiteTask.status = "done";
+    studioWebsiteTask.finishedAt = Date.now();
+    saveStudioState();
+
+    // Обновляем элементы только если пользователь всё ещё находится в Design Studio.
+    if (currentPage === "studio") {
+      const workspace = $("studioWorkspace");
+      const editor = $("studioCodeEditor");
+      if (workspace) workspace.hidden = false;
+      if (editor) editor.value = studioFiles.html;
+      document.querySelectorAll("[data-studio-file]").forEach(tab => {
+        tab.classList.toggle("active", tab.dataset.studioFile === "html");
+      });
+      updateStudioPreview();
+      if ($("studioWebsiteStatus")) {
+        $("studioWebsiteStatus").textContent = "Сайт создан. Проект сохранён в истории Студии. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
+      }
+      if ($("studioWebsiteSubmit")) {
+        $("studioWebsiteSubmit").disabled = false;
+        $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
+      }
+    } else {
+      toast("Сайт готов! Он сохранён в истории Студии дизайна.");
+    }
   } catch (error) {
-    status.textContent = error.message || "Не удалось создать сайт.";
+    studioWebsiteTask.status = "error";
+    studioWebsiteTask.error = error.message || "Не удалось создать сайт.";
+    saveStudioState();
+    if (currentPage === "studio" && $("studioWebsiteStatus")) {
+      $("studioWebsiteStatus").textContent = studioWebsiteTask.error;
+    } else {
+      toast(studioWebsiteTask.error);
+    }
   } finally {
-    button.disabled = false;
-    button.textContent = "⌘ Сгенерировать сайт";
+    if (currentPage === "studio" && $("studioWebsiteSubmit")) {
+      $("studioWebsiteSubmit").disabled = false;
+      $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
+    }
   }
 }
 
