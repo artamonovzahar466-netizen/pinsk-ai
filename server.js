@@ -1,12 +1,6 @@
 
 
 
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -463,7 +457,6 @@ async function initializeDatabase() {
   `, [Date.now()]);
 
   console.log("Pinsk: PostgreSQL подключён и схема проверена.");
-  console.log(`Pinsk: Design Studio использует Gemini (${MODEL}); пауза между генерациями — 180 секунд.`);
 }
 
 
@@ -4263,3 +4256,25 @@ async function shutdown(signal) {
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
 
+// Open the Render web-service port immediately. Database initialization runs
+// after the HTTP listener is active, so Render can detect the bound port.
+const server = app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Pinsk: HTTP-порт открыт: ${PORT}`);
+});
+
+initializeDatabase()
+  .then(async () => {
+    console.log("Pinsk: Сервер запущен и ожидает запросы.");
+    console.log(`Pinsk: Design Studio использует Gemini (${MODEL}).`);
+  })
+  .catch(async error => {
+    console.error("Pinsk: ошибка инициализации базы данных:", error);
+    server.close(async () => {
+      try {
+        await pool.end();
+      } catch (closeError) {
+        console.error("Pinsk: ошибка закрытия PostgreSQL:", closeError.message);
+      }
+      process.exit(1);
+    });
+  });
