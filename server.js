@@ -1,5 +1,9 @@
 
 
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -32,6 +36,7 @@ const PORT = process.env.PORT || 3000;
 // switching the application back to Gemini 3.8 or the deprecated 2.5 model.
 const MODEL = "gemini-3.5-flash-lite";
 const VISION_MODEL = "gemini-3.5-flash-lite";
+const GROQ_ANALYSIS_MODEL = "qwen/qwen3.8-27b";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CLOUDFLARE_ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "2b8f981543ffb8d68aace4fa3a205747";
@@ -4032,6 +4037,73 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 
 // ==========================================
+// GROQ — DATA ANALYSIS ONLY
+// ==========================================
+
+async function askGroqAnalysis(messages) {
+  const apiKey = String(process.env.GROQ_API_KEY || "").trim();
+  if (!apiKey) {
+    throw new Error("Не задан GROQ_API_KEY в переменных окружения Render.");
+  }
+
+  const groqMessages = (Array.isArray(messages) ? messages : [])
+    .filter(message => message && ["system", "user", "assistant"].includes(message.role))
+    .map(message => {
+      if (typeof message.content === "string") {
+        return { role: message.role, content: message.content };
+      }
+
+      if (Array.isArray(message.content)) {
+        const content = message.content.flatMap(item => {
+          if (item?.type === "text") {
+            return [{ type: "text", text: String(item.text || "") }];
+          }
+          if (item?.type === "image_url" && item.image_url?.url) {
+            return [{ type: "image_url", image_url: { url: item.image_url.url } }];
+          }
+          // PDFs are supplied to this function as extracted text. Raw PDF
+          // file_data is Gemini-specific and is intentionally not forwarded.
+          return [];
+        });
+        return { role: message.role, content };
+      }
+
+      return { role: message.role, content: String(message.content || "") };
+    });
+
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: GROQ_ANALYSIS_MODEL,
+      messages: groqMessages,
+      temperature: 0.2,
+      max_completion_tokens: 2048,
+      stream: false
+    })
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(
+      data?.error?.message || `Groq API вернул HTTP ${response.status}`
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  const answer = String(data?.choices?.[0]?.message?.content || "").trim();
+  if (!answer) {
+    throw new Error("Groq не вернул текстовый результат анализа.");
+  }
+  return answer;
+}
+
+
+// ==========================================
 // DATA ANALYSIS
 // ==========================================
 
@@ -4076,7 +4148,7 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
       return res.status(413).json({ error: "Извлечённый текст слишком большой для анализа (лимит 100 000 символов)." });
     }
 
-    const answer = await askAI([
+    const analysisMessages = [
       {
         role: "system",
         content:
@@ -4084,22 +4156,32 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
           "Для таблиц проверяй заголовки, типы данных, суммы и закономерности. " +
           "Для сканов и изображений внимательно читай доступный текст и описывай ограничения распознавания. " +
           "Находи ошибки, тенденции, сравнения и делай выводы. Не выдумывай отсутствующие значения. " +
-          "Если часть файла не удалось прочитать, прямо укажи это."
+          "Если часть файла не удалось прочитать, прямо укажи это. Для найденных ошибок указывай строку, значение, причину и исправление, если оно достоверно известно."
       },
       { role: "user", content: userContent }
-    ]);
+    ];
+
+    // Groq handles text, spreadsheets and images. For scanned PDFs where
+    // local extraction found no text, preserve Gemini's native PDF reading.
+    const isScannedPdf = file &&
+      path.extname(file.originalname).toLowerCase() === ".pdf" &&
+      !content.trim();
+    const answer = isScannedPdf
+      ? await askAI(analysisMessages)
+      : await askGroqAnalysis(analysisMessages);
 
     res.json({ success: true, answer, file: file ? safeFileName(file.originalname) : null });
   } catch (error) {
     console.error("Data analysis error:", error.stack || error.message);
     const status = error instanceof multer.MulterError
       ? 400
-      : ([429, 529].includes(error.status) ? 503 : 500);
+      : ([429, 529].includes(error.status) ? 503
+        : ([413].includes(error.status) ? 413 : 500));
     res.status(status).json({
       error: error instanceof multer.MulterError
         ? "Ошибка загрузки файла: " + error.message
         : status === 503
-          ? "Gemini API временно перегружен или все ключи заняты. Попробуй позже."
+          ? "Groq временно ограничил запросы или перегружен (HTTP 429/529). Попробуй позже."
           : "Не удалось выполнить анализ файла: " + (error.message || "внутренняя ошибка сервера")
     });
   }
