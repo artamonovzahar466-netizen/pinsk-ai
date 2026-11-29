@@ -1,9 +1,5 @@
 
 
-
-
-
-
 "use strict";
 
 /* =========================================
@@ -175,6 +171,71 @@ let selectedFiles = [];
 let temporaryUrls = [];
 let studioFiles = { html: "", css: "", js: "" };
 let studioActiveTab = "html";
+let activeChatController = null;
+let studioHistory = [];
+let studioActiveMode = "image";
+
+function studioStorageKey() {
+  const account = String(currentUser?.email || currentUser?.id || "guest").toLowerCase();
+  return `pinsk_studio_state_${account}`;
+}
+
+function readStudioState() {
+  try {
+    return JSON.parse(localStorage.getItem(studioStorageKey()) || "null") || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStudioState() {
+  if (!currentUser) return;
+  const editor = $("studioCodeEditor");
+  if (editor && studioActiveTab) studioFiles[studioActiveTab] = editor.value;
+  const state = {
+    files: studioFiles,
+    activeTab: studioActiveTab,
+    activeMode: studioActiveMode,
+    websitePrompt: $("studioWebsitePrompt")?.value || "",
+    imagePrompt: $("studioImagePrompt")?.value || "",
+    history: studioHistory.slice(0, 30),
+    savedAt: Date.now()
+  };
+  try { localStorage.setItem(studioStorageKey(), JSON.stringify(state)); }
+  catch (error) { console.warn("Не удалось сохранить Студию дизайна:", error); }
+}
+
+function saveStudioVersion(prompt, files) {
+  const item = {
+    id: makeId(),
+    title: String(prompt || "Новый сайт").trim().slice(0, 90) || "Новый сайт",
+    prompt: String(prompt || ""),
+    files: { html: String(files.html || ""), css: String(files.css || ""), js: String(files.js || "") },
+    createdAt: Date.now()
+  };
+  studioHistory.unshift(item);
+  studioHistory = studioHistory.slice(0, 10);
+  saveStudioState();
+  renderStudioHistory();
+}
+
+function restoreStudioVersion(id) {
+  const item = studioHistory.find(entry => entry.id === id);
+  if (!item) return;
+  studioFiles = { ...item.files };
+  studioActiveTab = "html";
+  studioActiveMode = "website";
+  if ($("studioWebsitePrompt")) $("studioWebsitePrompt").value = item.prompt || "";
+  if ($("studioWebsitePanel")) $("studioWebsitePanel").hidden = false;
+  if ($("studioImagePanel")) $("studioImagePanel").hidden = true;
+  document.querySelectorAll("[data-studio-mode]").forEach(button => button.classList.toggle("active", button.dataset.studioMode === "website"));
+  if ($("studioWorkspace")) $("studioWorkspace").hidden = false;
+  if ($("studioCodeEditor")) $("studioCodeEditor").value = studioFiles.html;
+  document.querySelectorAll("[data-studio-file]").forEach(button => button.classList.toggle("active", button.dataset.studioFile === "html"));
+  updateStudioPreview();
+  saveStudioState();
+  toast("Проект восстановлен из истории Студии.");
+}
 
 /* =========================================
    ХРАНИЛИЩЕ
@@ -657,6 +718,91 @@ function showEmailVerification(email) {
   });
 }
 
+function showForgotPassword(prefillEmail = "") {
+  showModal(`
+    <div class="auth-box">
+      <h2>Восстановление пароля</h2>
+      <p>Укажи email аккаунта. Мы отправим шестизначный код подтверждения.</p>
+      <label>Email</label>
+      <input id="forgotEmail" type="email" value="${escapeHTML(prefillEmail)}" placeholder="example@mail.com">
+      <button class="primary-button" id="forgotSendCode">Отправить код</button>
+      <p id="forgotError" class="error-text" role="alert"></p>
+      <p class="auth-switch"><a href="#" id="forgotBackLogin">Вернуться ко входу</a></p>
+    </div>
+  `);
+  $("forgotBackLogin")?.addEventListener("click", event => { event.preventDefault(); showAuth("login"); });
+  $("forgotEmail")?.addEventListener("keydown", event => { if (event.key === "Enter") $("forgotSendCode")?.click(); });
+  $("forgotSendCode")?.addEventListener("click", async () => {
+    const email = $("forgotEmail")?.value.trim().toLowerCase() || "";
+    const error = $("forgotError");
+    const button = $("forgotSendCode");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { error.textContent = "Введи правильный email."; return; }
+    button.disabled = true; button.textContent = "Отправляем..."; error.textContent = "";
+    try {
+      const result = await api("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+      showResetCodeStep(email, result.message || "Если аккаунт существует, код отправлен на почту.");
+    } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Отправить код"; }
+  });
+}
+
+function showResetCodeStep(email, notice = "") {
+  showModal(`
+    <div class="auth-box">
+      <h2>Проверь почту</h2>
+      <p>${escapeHTML(notice)}</p>
+      <label>Код из письма</label>
+      <input id="resetCode" inputmode="numeric" maxlength="6" placeholder="123456">
+      <button class="primary-button" id="verifyResetCode">Подтвердить код</button>
+      <p id="resetCodeError" class="error-text" role="alert"></p>
+      <p class="auth-switch"><a href="#" id="resetBackEmail">Изменить email</a></p>
+    </div>
+  `);
+  $("resetBackEmail")?.addEventListener("click", event => { event.preventDefault(); showForgotPassword(email); });
+  $("resetCode")?.addEventListener("keydown", event => { if (event.key === "Enter") $("verifyResetCode")?.click(); });
+  $("verifyResetCode")?.addEventListener("click", async () => {
+    const code = $("resetCode")?.value.trim() || "";
+    const error = $("resetCodeError");
+    const button = $("verifyResetCode");
+    if (!/^\d{6}$/.test(code)) { error.textContent = "Введи шестизначный код."; return; }
+    button.disabled = true; button.textContent = "Проверяем..."; error.textContent = "";
+    try {
+      const result = await api("/api/auth/verify-reset-code", { method: "POST", body: JSON.stringify({ email, code }) });
+      showSetNewPassword(email, code, result.message || "Код подтверждён.");
+    } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Подтвердить код"; }
+  });
+}
+
+function showSetNewPassword(email, code, notice = "") {
+  showModal(`
+    <div class="auth-box">
+      <h2>Новый пароль</h2>
+      <p>${escapeHTML(notice)}</p>
+      <label>Новый пароль</label>
+      <input id="newPassword" type="password" minlength="8" maxlength="128" placeholder="Минимум 8 символов">
+      <label>Повтори пароль</label>
+      <input id="repeatNewPassword" type="password" minlength="8" maxlength="128" placeholder="Повтори новый пароль">
+      <button class="primary-button" id="saveNewPassword">Сохранить пароль</button>
+      <p id="newPasswordError" class="error-text" role="alert"></p>
+    </div>
+  `);
+  ["newPassword", "repeatNewPassword"].forEach(id => $(id)?.addEventListener("keydown", event => { if (event.key === "Enter") $("saveNewPassword")?.click(); }));
+  $("saveNewPassword")?.addEventListener("click", async () => {
+    const password = $("newPassword")?.value || "";
+    const passwordRepeat = $("repeatNewPassword")?.value || "";
+    const error = $("newPasswordError");
+    const button = $("saveNewPassword");
+    if (password.length < 8 || password.length > 128) { error.textContent = "Пароль должен содержать от 8 до 128 символов."; return; }
+    if (password !== passwordRepeat) { error.textContent = "Пароли не совпадают."; return; }
+    button.disabled = true; button.textContent = "Сохраняем..."; error.textContent = "";
+    try {
+      await api("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ email, code, password, passwordRepeat }) });
+      showAuth("login");
+      if ($("authEmail")) $("authEmail").value = email;
+      toast("Пароль успешно изменён. Теперь войди с новым паролем.");
+    } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Сохранить пароль"; }
+  });
+}
+
 function showAuth(mode = "login") {
   const register = mode === "register";
 
@@ -682,6 +828,8 @@ function showAuth(mode = "login") {
 
       <p id="authError" class="error-text"></p>
 
+      ${!register ? '<p class="auth-switch"><a href="#" id="forgotPasswordLink">Забыли пароль?</a></p>' : ""}
+
       <p class="auth-switch">
         ${register ? "Уже есть аккаунт?" : "Нет аккаунта?"}
         <a href="#" id="authSwitch">${register ? "Войти" : "Регистрация"}</a>
@@ -692,6 +840,11 @@ function showAuth(mode = "login") {
   $("authSwitch")?.addEventListener("click", event => {
     event.preventDefault();
     showAuth(register ? "login" : "register");
+  });
+
+  $("forgotPasswordLink")?.addEventListener("click", event => {
+    event.preventDefault();
+    showForgotPassword($("authEmail")?.value.trim() || "");
   });
 
   const submit = async () => {
@@ -1468,9 +1621,13 @@ async function openChat(id) {
 
 function setSendingState(value) {
   isSending = value;
-
   const sendButton = $("sendButton");
-  if (sendButton) sendButton.disabled = value;
+  const stopButton = $("stopGenerationButton");
+  if (sendButton) {
+    sendButton.disabled = false;
+    sendButton.hidden = Boolean(value);
+  }
+  if (stopButton) stopButton.hidden = !value;
 }
 
 function createLoadingMessage(text = "Pinsk думает...") {
@@ -1524,6 +1681,7 @@ async function sendMessage(value, options = {}) {
   if (!message && !files.length) return;
 
   setSendingState(true);
+  if (!options.voiceSession) activeChatController = new AbortController();
 
   if (currentPage === "chat" && $("welcome")) {
     $("welcome").style.display = "none";
@@ -1547,7 +1705,8 @@ async function sendMessage(value, options = {}) {
     if (generateImage) {
       const data = await api("/api/images/generate", {
         method: "POST",
-        body: JSON.stringify({ prompt: message, language })
+        body: JSON.stringify({ prompt: message, language }),
+        signal: activeChatController?.signal
       });
 
       loading?.remove();
@@ -1600,7 +1759,8 @@ async function sendMessage(value, options = {}) {
       } else {
         data = await api("/api/chat", {
           method: "POST",
-          body: formData
+          body: formData,
+          signal: activeChatController?.signal
         });
       }
 
@@ -1626,17 +1786,19 @@ async function sendMessage(value, options = {}) {
 
   } catch (error) {
     loading?.remove();
-    if (options.voiceSession) {
+    if (error?.name === "AbortError" || activeChatController?.signal.aborted) {
+      if (!options.voiceSession) renderMessage("assistant", "Генерация остановлена. Можешь дописать запрос и отправить его снова.");
+      else setVoiceStatus("Запрос остановлен.", "idle");
+    } else if (options.voiceSession) {
       setVoiceStatus("Ошибка голосового ответа: " + error.message, "error");
+      toast(error.message);
     } else {
-      renderMessage(
-        "assistant",
-        "Не удалось выполнить запрос: " + error.message
-      );
+      renderMessage("assistant", "Не удалось выполнить запрос: " + error.message);
+      toast(error.message);
     }
-    toast(error.message);
 
   } finally {
+    if (!options.voiceSession) activeChatController = null;
     setSendingState(false);
     if (options.voiceSession) {
       voiceBusy = false;
@@ -1666,6 +1828,33 @@ function installComposerControls() {
   const sendButton = $("sendButton");
   const composerTools = form.querySelector(".composer-tools");
   const composerLeft = form.querySelector(".composer-left");
+
+  let stopButton = $("stopGenerationButton");
+  if (!stopButton && composerTools) {
+    stopButton = document.createElement("button");
+    stopButton.type = "button";
+    stopButton.id = "stopGenerationButton";
+    stopButton.className = "stop-generation-button";
+    stopButton.title = "Остановить генерацию";
+    stopButton.setAttribute("aria-label", "Остановить генерацию");
+    stopButton.textContent = "■";
+    stopButton.hidden = true;
+    stopButton.addEventListener("click", () => {
+      if (activeChatController && !activeChatController.signal.aborted) {
+        stopButton.disabled = true;
+        stopButton.textContent = "…";
+        activeChatController.abort();
+      }
+    });
+    if (sendButton && sendButton.parentElement === composerTools) composerTools.insertBefore(stopButton, sendButton);
+    else composerTools.appendChild(stopButton);
+  }
+  if (stopButton) {
+    stopButton.disabled = false;
+    stopButton.textContent = "■";
+    stopButton.hidden = !isSending;
+  }
+  if (sendButton) sendButton.hidden = isSending;
 
   if (attachButton) {
     attachButton.innerHTML = '<span class="paperclip-icon" aria-hidden="true">📎</span>';
@@ -1715,6 +1904,7 @@ function getPageView() {
 }
 
 function renderPage(page) {
+  if (currentPage === "studio" && page !== "studio") saveStudioState();
   closeModal();
 
   if (currentPage === "voice" && page !== "voice") stopVoice();
@@ -1960,90 +2150,85 @@ function installStudioNavigation() {
 function renderStudio() {
   const view = getPageView();
   if (!view) return;
+  const saved = readStudioState();
+  if (saved.files && typeof saved.files === "object") studioFiles = {
+    html: String(saved.files.html || ""), css: String(saved.files.css || ""), js: String(saved.files.js || "")
+  };
+  studioActiveTab = ["html", "css", "js"].includes(saved.activeTab) ? saved.activeTab : (studioActiveTab || "html");
+  studioActiveMode = saved.activeMode === "website" ? "website" : "image";
+  studioHistory = Array.isArray(saved.history) ? saved.history.slice(0, 10) : [];
+  const hasWebsite = Boolean(studioFiles.html || studioFiles.css || studioFiles.js);
 
   view.innerHTML = `
     <div class="page-content studio-page">
-      <div class="studio-heading">
-        <div>
-          <h2>Студия дизайна</h2>
-          <p>Создавай изображения, макеты и полноценные сайты с помощью Pinsk AI.</p>
-        </div>
-        <span class="studio-mark">P</span>
-      </div>
-
+      <div class="studio-heading"><div><h2>Студия дизайна</h2><p>Создавай изображения, макеты и полноценные сайты с помощью Pinsk AI.</p></div><span class="studio-mark">P</span></div>
       <div class="studio-mode-tabs" role="tablist" aria-label="Инструменты студии">
-        <button type="button" class="studio-mode-tab active" data-studio-mode="image">✧ Генерация изображений</button>
-        <button type="button" class="studio-mode-tab" data-studio-mode="website">⌘ Создание сайтов</button>
+        <button type="button" class="studio-mode-tab ${studioActiveMode === "image" ? "active" : ""}" data-studio-mode="image">✧ Генерация изображений</button>
+        <button type="button" class="studio-mode-tab ${studioActiveMode === "website" ? "active" : ""}" data-studio-mode="website">⌘ Создание сайтов</button>
       </div>
-
-      <section class="studio-panel" id="studioImagePanel">
-        <div class="studio-panel-heading">
-          <div><h3>Генератор изображений</h3><p>Логотипы, баннеры, обложки, иллюстрации и рекламные материалы.</p></div>
-        </div>
-        <form id="studioImageForm" class="studio-prompt-form">
-          <label for="studioImagePrompt">Опиши, какое изображение нужно создать</label>
-          <textarea id="studioImagePrompt" maxlength="2048" rows="4" placeholder="Например: минималистичный логотип технологической компании в фиолетовых и чёрных оттенках..."></textarea>
-          <div class="studio-form-footer"><span>До 2048 символов</span><button class="primary-button" id="studioImageSubmit" type="submit">✦ Создать изображение</button></div>
-        </form>
-        <div id="studioImageStatus" class="studio-status" role="status" aria-live="polite"></div>
-        <div id="studioImageResult" class="studio-image-result"></div>
+      <section class="studio-panel" id="studioImagePanel" ${studioActiveMode !== "image" ? "hidden" : ""}>
+        <div class="studio-panel-heading"><div><h3>Генератор изображений</h3><p>Логотипы, баннеры, обложки, иллюстрации и рекламные материалы.</p></div></div>
+        <form id="studioImageForm" class="studio-prompt-form"><label for="studioImagePrompt">Опиши, какое изображение нужно создать</label><textarea id="studioImagePrompt" maxlength="2048" rows="4" placeholder="Например: минималистичный логотип технологической компании в фиолетовых и чёрных оттенках..."></textarea><div class="studio-form-footer"><span>До 2048 символов</span><button class="primary-button" id="studioImageSubmit" type="submit">✦ Создать изображение</button></div></form>
+        <div id="studioImageStatus" class="studio-status" role="status" aria-live="polite"></div><div id="studioImageResult" class="studio-image-result"></div>
       </section>
-
-      <section class="studio-panel" id="studioWebsitePanel" hidden>
-        <div class="studio-panel-heading">
-          <div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div>
-        </div>
-        <form id="studioWebsiteForm" class="studio-prompt-form">
-          <label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label>
-          <textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea>
-          <div class="studio-form-footer"><span>До 5000 символов</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div>
-        </form>
+      <section class="studio-panel" id="studioWebsitePanel" ${studioActiveMode !== "website" ? "" : ""} ${studioActiveMode !== "website" ? "hidden" : ""}>
+        <div class="studio-panel-heading"><div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div></div>
+        <form id="studioWebsiteForm" class="studio-prompt-form"><label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label><textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea><div class="studio-form-footer"><span>До 5000 символов</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div></form>
         <div id="studioWebsiteStatus" class="studio-status" role="status" aria-live="polite"></div>
-
-        <div class="studio-workspace" id="studioWorkspace" hidden>
-          <div class="studio-editor-column">
-            <div class="studio-editor-top"><strong>Редактор кода</strong><div class="studio-file-tabs">
-              <button type="button" data-studio-file="html" class="active">HTML</button>
-              <button type="button" data-studio-file="css">CSS</button>
-              <button type="button" data-studio-file="js">JS</button>
-            </div></div>
+        <div class="studio-workspace" id="studioWorkspace" ${hasWebsite ? "" : "hidden"}>
+          <div class="studio-editor-column"><div class="studio-editor-top"><strong>Редактор кода</strong><div class="studio-file-tabs"><button type="button" data-studio-file="html">HTML</button><button type="button" data-studio-file="css">CSS</button><button type="button" data-studio-file="js">JS</button></div></div>
             <textarea id="studioCodeEditor" class="studio-code-editor" spellcheck="false" aria-label="Редактор кода"></textarea>
-            <div class="studio-editor-actions"><button type="button" class="secondary-button" id="studioUpdatePreview">↻ Обновить просмотр</button><button type="button" class="secondary-button" id="studioDownloadCurrent">↓ Скачать файл</button></div>
-            <div class="studio-download-all"><button type="button" class="primary-button" id="studioDownloadAll">Скачать проект (HTML + CSS + JS)</button></div>
+            <div class="studio-editor-actions"><button type="button" class="secondary-button" id="studioUpdatePreview">↻ Обновить просмотр</button><button type="button" class="secondary-button" id="studioDownloadCurrent">↓ Скачать файл</button></div><div class="studio-download-all"><button type="button" class="primary-button" id="studioDownloadAll">Скачать проект (HTML + CSS + JS)</button></div>
           </div>
-          <div class="studio-preview-column">
-            <div class="studio-preview-heading"><strong>Предпросмотр</strong><span>Изолированный режим</span></div>
-            <iframe id="studioPreview" title="Предпросмотр сайта" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>
-          </div>
+          <div class="studio-preview-column"><div class="studio-preview-heading"><strong>Предпросмотр</strong><span>Изолированный режим</span></div><iframe id="studioPreview" title="Предпросмотр сайта" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe></div>
         </div>
       </section>
-    </div>
-  `;
+      <section class="studio-history-panel" id="studioHistoryPanel"><h3>История создания сайтов</h3><p>Здесь сохраняются созданные версии. Можно вернуться к любой из них.</p><div id="studioHistoryList"></div></section>
+    </div>`;
 
-  const imagePanel = $("studioImagePanel");
-  const websitePanel = $("studioWebsitePanel");
+  if ($("studioWebsitePrompt")) $("studioWebsitePrompt").value = saved.websitePrompt || "";
+  if ($("studioImagePrompt")) $("studioImagePrompt").value = saved.imagePrompt || "";
   const modeButtons = view.querySelectorAll("[data-studio-mode]");
-
   modeButtons.forEach(button => button.addEventListener("click", () => {
-    const mode = button.dataset.studioMode;
+    studioActiveMode = button.dataset.studioMode;
     modeButtons.forEach(item => item.classList.toggle("active", item === button));
-    imagePanel.hidden = mode !== "image";
-    websitePanel.hidden = mode !== "website";
+    $("studioImagePanel").hidden = studioActiveMode !== "image";
+    $("studioWebsitePanel").hidden = studioActiveMode !== "website";
+    saveStudioState();
   }));
-
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
-
-  view.querySelectorAll("[data-studio-file]").forEach(button => {
-    button.addEventListener("click", () => setStudioEditorTab(button.dataset.studioFile));
-  });
-
-  $("studioCodeEditor")?.addEventListener("input", () => {
-    studioFiles[studioActiveTab] = $("studioCodeEditor").value;
-  });
+  ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => $(id)?.addEventListener("input", saveStudioState));
+  view.querySelectorAll("[data-studio-file]").forEach(button => button.addEventListener("click", () => setStudioEditorTab(button.dataset.studioFile)));
+  if ($("studioCodeEditor")) {
+    $("studioCodeEditor").value = studioFiles[studioActiveTab] || "";
+    view.querySelectorAll("[data-studio-file]").forEach(button => button.classList.toggle("active", button.dataset.studioFile === studioActiveTab));
+    $("studioCodeEditor").addEventListener("input", () => { studioFiles[studioActiveTab] = $("studioCodeEditor").value; saveStudioState(); });
+  }
+  if (hasWebsite) updateStudioPreview();
   $("studioUpdatePreview")?.addEventListener("click", updateStudioPreview);
   $("studioDownloadCurrent")?.addEventListener("click", downloadStudioCurrentFile);
   $("studioDownloadAll")?.addEventListener("click", downloadStudioProject);
+  renderStudioHistory();
+  saveStudioState();
+}
+
+function renderStudioHistory() {
+  const list = $("studioHistoryList");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!studioHistory.length) {
+    const empty = document.createElement("p"); empty.className = "studio-history-empty"; empty.textContent = "Пока нет сохранённых версий сайтов."; list.appendChild(empty); return;
+  }
+  studioHistory.forEach(item => {
+    const row = document.createElement("div"); row.className = "studio-history-item";
+    const info = document.createElement("div");
+    const title = document.createElement("strong"); title.textContent = item.title || "Сайт";
+    const date = document.createElement("small"); date.textContent = new Date(item.createdAt || Date.now()).toLocaleString();
+    info.append(title, date);
+    const open = document.createElement("button"); open.type = "button"; open.className = "secondary-button"; open.textContent = "Открыть"; open.addEventListener("click", () => restoreStudioVersion(item.id));
+    row.append(info, open); list.appendChild(row);
+  });
 }
 
 async function generateStudioImage(event) {
@@ -2140,7 +2325,8 @@ async function generateStudioWebsite(event) {
       tab.classList.toggle("active", tab.dataset.studioFile === "html");
     });
     updateStudioPreview();
-    status.textContent = "Сайт создан. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
+    saveStudioVersion(prompt, studioFiles);
+    status.textContent = "Сайт создан. Проект сохранён в истории Студии. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
   } catch (error) {
     status.textContent = error.message || "Не удалось создать сайт.";
   } finally {
@@ -2158,6 +2344,7 @@ function setStudioEditorTab(file) {
   document.querySelectorAll("[data-studio-file]").forEach(button => {
     button.classList.toggle("active", button.dataset.studioFile === file);
   });
+  saveStudioState();
 }
 
 function buildStudioDocument() {
@@ -2230,6 +2417,7 @@ function updateStudioPreview() {
   if (editor) studioFiles[studioActiveTab] = editor.value;
   const frame = $("studioPreview");
   if (frame) frame.srcdoc = buildStudioDocument();
+  saveStudioState();
 }
 
 function downloadStudioFile(name, content, type) {
