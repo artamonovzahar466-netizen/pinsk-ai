@@ -1,7 +1,5 @@
 
 
-
-
 "use strict";
 
 /* =========================================
@@ -2231,7 +2229,23 @@ function renderStudio() {
   }));
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
-  ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => $(id)?.addEventListener("input", saveStudioState));
+  ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => {
+    const promptInput = $(id);
+    promptInput?.addEventListener("input", saveStudioState);
+    // Enter запускает отправку, Shift+Enter оставляет возможность переноса строки.
+    promptInput?.addEventListener("keydown", event => {
+      if (
+        event.key === "Enter" &&
+        !event.shiftKey &&
+        !event.isComposing &&
+        !event.repeat
+      ) {
+        event.preventDefault();
+        if (!promptInput.form || promptInput.form.querySelector("button[type='submit']")?.disabled) return;
+        promptInput.form.requestSubmit();
+      }
+    });
+  });
   view.querySelectorAll("[data-studio-file]").forEach(button => button.addEventListener("click", () => setStudioEditorTab(button.dataset.studioFile)));
   if ($("studioCodeEditor")) {
     $("studioCodeEditor").value = studioFiles[studioActiveTab] || "";
@@ -2278,7 +2292,7 @@ async function generateStudioImage(event) {
 
   button.disabled = true;
   button.textContent = "Создаю...";
-  status.textContent = "Отправляю запрос и ищу свободную видеокарту...";
+  status.textContent = "Pinsk отправляет запрос на создание изображения...";
   result.innerHTML = "";
 
   const startedAt = Date.now();
@@ -2288,8 +2302,8 @@ async function generateStudioImage(event) {
     const minutes = Math.floor(seconds / 60);
     const remainder = String(seconds % 60).padStart(2, "0");
     status.textContent = minutes
-      ? `Изображение создаётся. Прошло ${minutes}:${remainder}. Скорость зависит от очереди AI Horde.`
-      : `Изображение создаётся. Прошло ${seconds} сек. Скорость зависит от очереди AI Horde.`;
+      ? `Pinsk создаёт изображение. Прошло ${minutes}:${remainder}.`
+      : `Pinsk создаёт изображение. Прошло ${seconds} сек.`;
   }, 1000);
 
   try {
