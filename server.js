@@ -4,6 +4,16 @@
 
 
 
+
+
+
+
+
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -16,6 +26,7 @@ const multer = require("multer");
 const pdfParse = require("pdf-parse");
 const mammoth = require("mammoth");
 const XLSX = require("xlsx");
+const sharp = require("sharp");
 
 const {
   initGeminiKeysTable,
@@ -543,6 +554,108 @@ function fileMime(file) {
   return types[extension] ||
     file.mimetype ||
     "application/octet-stream";
+}
+
+// Normalize uploaded images before sending them to Groq Vision.
+// This also fixes mismatched extensions/MIME types and unsupported GIF variants.
+async function prepareImageForGroq(buffer) {
+  try {
+    return await sharp(buffer, {
+      failOn: "error",
+      limitInputPixels: 40000000
+    })
+      .rotate()
+      .resize({
+        width: 2048,
+        height: 2048,
+        fit: "inside",
+        withoutEnlargement: true
+      })
+      .flatten({ background: "#ffffff" })
+      .jpeg({ quality: 86, mozjpeg: true })
+      .toBuffer();
+  } catch (error) {
+    const imageError = new Error(
+      "Изображение повреждено или имеет неподдерживаемый формат. Пересохрани его как JPG или PNG и загрузи повторно."
+    );
+    imageError.status = 422;
+    imageError.cause = error;
+    throw imageError;
+  }
+}
+
+// Render scanned PDF pages to JPEG for Groq Vision.
+// Qwen 3.8 27B accepts up to 3 images in one request.
+async function prepareScannedPdfForGroq(file, parsedPdf) {
+  const pageCount = Math.max(1, Number(parsedPdf?.numpages) || 1);
+  const pageIndexes = Array.from(
+    { length: Math.min(pageCount, 3) },
+    (_, index) => index
+  );
+
+  try {
+    const { convert } = await import("pdf-raster");
+    const renderedPages = await convert(file.buffer, {
+      pages: pageIndexes,
+      dpi: 150,
+      outputFormat: "jpeg",
+      maxPixels: 12000000
+    });
+
+    const imageParts = [];
+    let totalBytes = 0;
+
+    for (const page of renderedPages) {
+      let imageBuffer = await sharp(page.data)
+        .resize({
+          width: 1600,
+          height: 1600,
+          fit: "inside",
+          withoutEnlargement: true
+        })
+        .jpeg({ quality: 78, mozjpeg: true })
+        .toBuffer();
+
+      // Keep the complete base64 request safely below Groq's 20 MB image limit.
+      if (totalBytes + imageBuffer.length > 12000000) {
+        imageBuffer = await sharp(page.data)
+          .resize({
+            width: 1200,
+            height: 1200,
+            fit: "inside",
+            withoutEnlargement: true
+          })
+          .jpeg({ quality: 68, mozjpeg: true })
+          .toBuffer();
+      }
+
+      totalBytes += imageBuffer.length;
+      imageParts.push({
+        type: "image_url",
+        image_url: {
+          url: `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+        }
+      });
+    }
+
+    if (!imageParts.length) {
+      throw new Error("В PDF не удалось получить изображения страниц.");
+    }
+
+    return {
+      imageParts,
+      pageCount,
+      analyzedPageCount: imageParts.length
+    };
+  } catch (error) {
+    console.error("Scanned PDF rendering error:", error.stack || error.message);
+    const pdfError = new Error(
+      "Не удалось преобразовать страницы PDF в изображения. Проверь, что PDF не повреждён и не защищён паролем."
+    );
+    pdfError.status = 422;
+    pdfError.cause = error;
+    throw pdfError;
+  }
 }
 
 
@@ -4095,17 +4208,44 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
 
     if (file) {
       if (isImage(file)) {
-        const mime = fileMime(file);
+        const imageBuffer = await prepareImageForGroq(file.buffer);
         userContent = [
-          { type: "text", text: question + "\n\nВнимательно проанализируй прикреплённое изображение: прочитай текст, таблицы и подписи, если они видны." },
-          { type: "image_url", image_url: { url: `data:${mime};base64,${file.buffer.toString("base64")}` } }
+          {
+            type: "text",
+            text: question + "\n\nВнимательно проанализируй прикреплённое изображение: прочитай текст, таблицы и подписи, если они видны."
+          },
+          {
+            type: "image_url",
+            image_url: {
+              url: `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+            }
+          }
         ];
       } else if (path.extname(file.originalname).toLowerCase() === ".pdf") {
-        try { content = await extractFileText(file); } catch (pdfError) { console.warn("PDF text extraction fallback:", pdfError.message); }
-        if (!content.trim()) {
-          return res.status(422).json({ error: "Не удалось извлечь текст из PDF. Если это скан без текстового слоя, сохрани страницы как изображения и загрузи их отдельно." });
+        let parsedPdf = null;
+        try {
+          parsedPdf = await pdfParse(file.buffer);
+          content = parsedPdf.text || "";
+        } catch (pdfError) {
+          console.warn("PDF text extraction fallback:", pdfError.message);
         }
-        userContent = question + "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) + "\n\nИзвлечённый текст:\n" + content;
+
+        if (content.trim()) {
+          userContent = question + "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) + "\n\nИзвлечённый текст:\n" + content;
+        } else {
+          const scannedPdf = await prepareScannedPdfForGroq(file, parsedPdf);
+          const pageNotice = scannedPdf.pageCount > scannedPdf.analyzedPageCount
+            ? `\n\nВ PDF ${scannedPdf.pageCount} страниц. За один запрос проанализированы первые ${scannedPdf.analyzedPageCount} страницы.`
+            : `\n\nКоличество страниц PDF: ${scannedPdf.pageCount}.`;
+
+          userContent = [
+            {
+              type: "text",
+              text: question + "\n\nЭто PDF-скан без извлекаемого текстового слоя. Проанализируй изображения страниц, распознай текст, таблицы и подписи." + pageNotice
+            },
+            ...scannedPdf.imageParts
+          ];
+        }
       } else {
         content = await extractFileText(file);
         if (!content.trim()) {
@@ -4147,7 +4287,9 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
     console.error("Data analysis error:", error.stack || error.message);
     const status = error instanceof multer.MulterError
       ? 400
-      : ([429, 529].includes(error.status) ? 503 : 500);
+      : Number.isInteger(error.status)
+        ? ([429, 529].includes(error.status) ? 503 : error.status)
+        : 500;
     res.status(status).json({
       error: error instanceof multer.MulterError
         ? "Ошибка загрузки файла: " + error.message
