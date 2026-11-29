@@ -1485,16 +1485,22 @@ function createLoadingMessage(text = "Pinsk думает...") {
   return loading;
 }
 
+
 function isImageGenerationRequest(value) {
-  const text = String(value || "").trim().toLowerCase();
+  const text = String(value || "").trim();
   if (!text) return false;
 
-  const ru = /\b(нарисуй|изобрази|сгенерируй|создай|сделай|нарисовать|сгенерировать)\b[\s\S]{0,100}\b(картин\w*|изображен\w*|иллюстрац\w*|рисунок\w*|арт\w*|фото\w*|обложк\w*|постер\w*)\b/i;
-  const ruReverse = /\b(картин\w*|изображен\w*|иллюстрац\w*|рисунок\w*|арт\w*|обложк\w*|постер\w*)\b[\s\S]{0,70}\b(нарисуй|изобрази|сгенерируй|создай|сделай)\b/i;
-  const en = /\b(draw|generate|create|make|paint|illustrate)\b[\s\S]{0,100}\b(image|picture|illustration|artwork|poster|cover|wallpaper|logo)\b/i;
-  const enReverse = /\b(image|picture|illustration|artwork|poster|cover|wallpaper|logo)\b[\s\S]{0,70}\b(draw|generate|create|make|paint|illustrate)\b/i;
+  // Прямые команды нарисовать или изобразить объект
+  const directDrawing = /(?:^|[^\p{L}\p{N}_])(?:нарисуй|нарисовать|изобрази|изобразить|draw|paint|illustrate)(?=$|[^\p{L}\p{N}_])/iu;
 
-  return ru.test(text) || ruReverse.test(text) || en.test(text) || enReverse.test(text);
+  // Команды создания изображения
+  const action = /(?:^|[^\p{L}\p{N}_])(?:сгенерируй|сгенерировать|создай|создать|сделай|сделать|generate|create|make)(?=$|[^\p{L}\p{N}_])/iu;
+
+  // Упоминания изображения
+  const image = /(?:^|[^\p{L}\p{N}_])(?:картин\p{L}*|изображен\p{L}*|иллюстрац\p{L}*|рисунк\p{L}*|арт\p{L}*|фото\p{L}*|обложк\p{L}*|постер\p{L}*|image|picture|illustration|artwork|poster|cover|wallpaper|logo)(?=$|[^\p{L}\p{N}_])/iu;
+
+  return directDrawing.test(text) ||
+    (action.test(text) && image.test(text));
 }
 
 async function sendMessage(value, options = {}) {
