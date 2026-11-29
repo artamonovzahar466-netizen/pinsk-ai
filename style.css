@@ -1388,3 +1388,69 @@ button {
     padding-bottom: 155px !important;
   }
 }
+
+/* =========================================
+   PINSK — SIDEBAR И СКРЫТИЕ COMPOSER
+   ========================================= */
+
+/* Скрываем плавающее поле, пока открыта боковая панель */
+.app:has(.sidebar.open) .composer-area {
+  display: none !important;
+}
+
+/* Полноценная прокрутка боковой панели */
+.sidebar {
+  height: 100dvh !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+
+/* История не должна мешать прокрутке до аккаунта */
+.history-section {
+  min-height: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+.history {
+  min-height: 0;
+}
+
+/* Нижний блок с тарифом и аккаунтом */
+.sidebar-bottom {
+  flex-shrink: 0 !important;
+  margin-top: auto !important;
+  padding-bottom: env(safe-area-inset-bottom);
+}
+
+/* Мобильная версия */
+@media (max-width: 760px) {
+  .sidebar {
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    left: -280px;
+    width: 260px;
+    height: 100dvh !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+    padding-bottom: calc(16px + env(safe-area-inset-bottom)) !important;
+  }
+
+  .sidebar.open {
+    left: 0 !important;
+  }
+
+  .app:has(.sidebar.open) .main {
+    pointer-events: none;
+  }
+
+  .app:has(.sidebar.open) .sidebar {
+    pointer-events: auto;
+  }
+}
+
