@@ -4081,7 +4081,7 @@ app.post("/api/design/history", auth, async (req, res) => {
 let groqWebsiteQueue = Promise.resolve();
 let groqWebsiteLastRequestAt = 0;
 const GROQ_WEBSITE_MIN_INTERVAL_MS = 2200; // 27 requests/minute, below the 30 RPM limit
-const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 3800; // leave room for prompt tokens under the 8k TPM limit
+const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 5500; // maximum output per website-generation request
 
 async function runGroqWebsiteRequest(makeRequest) {
   let release;
