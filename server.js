@@ -4178,7 +4178,7 @@ async function askGroqForWebsite(messages) {
           "Content-Type": "application/json"
         },
         body: JSON.stringify({
-          model: "qwen/qwen3.8-27b",
+         model: "openai/gpt-oss-120b",
           messages: retryMessages,
           temperature: attempt === 0 ? 0.35 : 0.2,
           max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
