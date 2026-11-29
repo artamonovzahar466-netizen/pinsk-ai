@@ -1,5 +1,7 @@
 
 
+
+
 "use strict";
 
 /* =========================================
@@ -1604,7 +1606,20 @@ async function openChat(id) {
       : result.messages || [];
 
     messages.forEach(message => {
-      renderMessage(message.role, message.content);
+      let storedImage = null;
+      let messageContent = message.content;
+
+      if (message.role === "assistant" && typeof message.content === "string") {
+        try {
+          const parsed = JSON.parse(message.content);
+          if (parsed && parsed.__pinskGeneratedImage === true) {
+            storedImage = parsed.image || "";
+            messageContent = parsed.text || "Изображение создано.";
+          }
+        } catch {}
+      }
+
+      renderMessage(message.role, messageContent, storedImage ? { image: storedImage } : {});
     });
 
     renderHistory();
@@ -1627,7 +1642,11 @@ function setSendingState(value) {
     sendButton.disabled = false;
     sendButton.hidden = Boolean(value);
   }
-  if (stopButton) stopButton.hidden = !value;
+  if (stopButton) {
+    stopButton.disabled = false;
+    stopButton.textContent = "■";
+    stopButton.hidden = !value;
+  }
 }
 
 function createLoadingMessage(text = "Pinsk думает...") {
@@ -1703,9 +1722,16 @@ async function sendMessage(value, options = {}) {
 
   try {
     if (generateImage) {
+      // Изображения сохраняются как обычные сообщения текущего чата.
+      currentChatId = currentChatId || makeId();
+
       const data = await api("/api/images/generate", {
         method: "POST",
-        body: JSON.stringify({ prompt: message, language }),
+        body: JSON.stringify({
+          prompt: message,
+          language,
+          conversationId: currentChatId
+        }),
         signal: activeChatController?.signal
       });
 
@@ -1724,6 +1750,7 @@ async function sendMessage(value, options = {}) {
       renderMessage("assistant", answer, { image });
 
       await loadUsage();
+      await loadHistory();
 
     } else {
       const formData = new FormData();
@@ -1834,7 +1861,7 @@ function installComposerControls() {
     stopButton = document.createElement("button");
     stopButton.type = "button";
     stopButton.id = "stopGenerationButton";
-    stopButton.className = "stop-generation-button";
+    stopButton.className = "send-button stop-generation-button";
     stopButton.title = "Остановить генерацию";
     stopButton.setAttribute("aria-label", "Остановить генерацию");
     stopButton.textContent = "■";
@@ -1876,6 +1903,12 @@ function installComposerControls() {
     if (sendButton && voiceButton.parentElement !== composerTools) {
       composerTools.insertBefore(voiceButton, sendButton);
     }
+  }
+
+  // Микрофон и глубокое мышление остаются слева; стоп-кнопка занимает
+  // место рядом с отправкой справа, а не вставляется перед микрофоном.
+  if (sendButton && stopButton) {
+    sendButton.insertAdjacentElement("afterend", stopButton);
   }
 
   if (composerLeft) composerLeft.classList.add("composer-left-compact");
