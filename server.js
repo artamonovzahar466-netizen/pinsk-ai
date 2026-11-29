@@ -39,80 +39,70 @@ const CLOUDFLARE_ACCOUNT_ID =
 const OWNER_EMAIL = "artamonovzahar466@gmail.com".toLowerCase();
 const LIMITED_OWNER_EMAIL = "artomov.sergeij@gmail.com".toLowerCase();
 
-// Try the selected Gemini model first. On temporary capacity/quota errors,
-// immediately try the fallback model with the SAME key. This is important:
-// the key manager should not pause a key just because one model is overloaded.
+// Try the selected Gemini model first.
+// If it is overloaded, retry briefly and then use the fallback model
+// with the SAME API key. Do not pause a key because one model is overloaded.
 async function requestGeminiWithFallback(apiKey, primaryModel, payload, signal) {
   const models = [...new Set([primaryModel, GEMINI_FALLBACK_MODEL])];
+  const retryableStatuses = [429, 500, 502, 503, 504, 529];
+
   let lastError = null;
 
   for (const model of models) {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal
+        }
+      );
+
+      const data = await response.json().catch(() => ({}));
+
+      if (response.ok) {
+        return { data, model };
       }
-    );
 
-    const data = await response.json().catch(() => ({}));
+      const error = new Error(
+        data?.error?.message || `Gemini API вернул HTTP ${response.status}`
+      );
 
-    if (response.ok) {
-      return { data, model };
+      error.status = response.status;
+      error.code = data?.error?.status || data?.error?.code || null;
+      lastError = error;
+
+      if (!retryableStatuses.includes(response.status)) {
+        throw error;
+      }
+
+      if (attempt === 0) {
+        const delay = 500;
+
+        console.warn(
+          `Gemini ${model}: HTTP ${response.status}. ` +
+          `Повтор через ${delay} мс.`
+        );
+
+        await new Promise(resolve => setTimeout(resolve, delay));
+        continue;
+      }
+
+      break;
     }
 
-    const error = new Error(
-      data?.error?.message || `Gemini API вернул HTTP ${response.status}`
-    );
-    error.status = response.status;
-    error.code = data?.error?.status || data?.error?.code || null;
-    lastError = error;
-
-    const canFallback = [429, 500, 502, 503, 504, 529].includes(response.status);
-    if (!canFallback || model === models[models.length - 1]) {
-      throw error;
+    if (model !== models[models.length - 1]) {
+      console.warn(
+        `Gemini ${model} перегружен. ` +
+        `Переключаюсь на резервную модель ${GEMINI_FALLBACK_MODEL}.`
+      );
     }
-
-    console.warn(
-      `Gemini ${model} временно недоступен (HTTP ${response.status}); ` +
-      `переключаю запрос на ${GEMINI_FALLBACK_MODEL}.`
-    );
   }
 
   throw lastError || new Error("Не удалось выполнить запрос к Gemini.");
 }
-const AI_LANGUAGE_NAMES = {
-  "ru-RU": "русском языке",
-  "kk-KZ": "казахском языке",
-  "en-GB": "английском языке",
-  "fr-FR": "французском языке",
-  "es-ES": "испанском языке",
-  "it-IT": "итальянском языке",
-  "az-AZ": "азербайджанском языке",
-  "zh-CN": "упрощённом китайском языке"
-};
-
-if (!process.env.DATABASE_URL) {
-  throw new Error("DATABASE_URL не задан. Проверь настройки Render.");
-}
-
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.DATABASE_URL.includes("localhost")
-    ? false
-    : { rejectUnauthorized: false },
-  max: 10,
-  idleTimeoutMillis: 30000,
-  connectionTimeoutMillis: 15000
-});
-
-pool.on("error", error => {
-  console.error("PostgreSQL pool error:", error.message);
-});
-
-
 
 // ==========================================
 // EMAIL SENDING — GMAIL API
