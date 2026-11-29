@@ -1465,42 +1465,78 @@ body:has(.sidebar.open) .composer-area,
 }
 
 
+
 /* =========================================
-   SIDEBAR — РАЗМЕР ТАРИФА И ПРОКРУТКА
+   PINSK — SIDEBAR: ПРОКРУТКА И ТАРИФ
    ========================================= */
 
-/* Уменьшаем нижний блок с тарифом и аккаунтом */
-.sidebar-bottom {
-  padding-top: 6px !important;
-  padding-bottom: 8px !important;
-  gap: 6px !important;
-}
-
-/* Убираем отдельную прокрутку истории */
-.history-section {
-  flex: 0 0 auto !important;
-  min-height: 0 !important;
-  overflow: visible !important;
-}
-
-.history {
-  max-height: none !important;
-  overflow: visible !important;
-}
-
-/* Прокручивается вся боковая панель */
+/* Общая прокрутка боковой панели */
 .sidebar {
   display: flex !important;
   flex-direction: column !important;
+
   height: 100dvh !important;
   min-height: 0 !important;
+
   overflow-y: auto !important;
   overflow-x: hidden !important;
-  overscroll-behavior-y: auto !important;
+
+  overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
 }
 
-/* Нижний блок не сжимается */
+/* История чатов сохраняет собственную прокрутку */
+.history-section {
+  flex: 1 1 auto !important;
+  min-height: 80px !important;
+  overflow: hidden !important;
+}
+
+.history {
+  min-height: 0 !important;
+  max-height: 100% !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
+
+/* Компактный нижний блок */
 .sidebar-bottom {
   flex-shrink: 0 !important;
+  margin-top: auto !important;
+  padding-top: 5px !important;
+  padding-bottom: 6px !important;
+  gap: 5px !important;
+}
+
+/* Убираем размытие и затемнение внизу боковой панели */
+.sidebar::before,
+.sidebar::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  filter: none !important;
+}
+
+/* Мобильная версия */
+@media (max-width: 760px) {
+  .sidebar {
+    position: fixed !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    height: 100dvh !important;
+    min-height: 0 !important;
+
+    overflow-y: auto !important;
+    overflow-x: hidden !important;
+
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-y: contain;
+
+    padding-bottom: calc(8px + env(safe-area-inset-bottom)) !important;
+  }
+
+  .sidebar-bottom {
+    flex-shrink: 0 !important;
+    padding-bottom: 5px !important;
+  }
 }
