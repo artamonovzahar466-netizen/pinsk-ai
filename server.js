@@ -1,5 +1,6 @@
 
 
+
 "use strict";
 
 const express = require("express");
@@ -439,6 +440,18 @@ async function initializeDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_design_projects_user_created
       ON design_projects(user_id, created_at DESC);
+  `);
+
+  // Migrate legacy INTEGER timestamp columns to BIGINT.
+  // JavaScript Date.now() values are milliseconds (13 digits) and overflow INTEGER.
+  await pool.query(`
+    ALTER TABLE design_projects
+      ALTER COLUMN created_at TYPE BIGINT
+      USING created_at::BIGINT;
+
+    ALTER TABLE design_usage
+      ALTER COLUMN last_started_at TYPE BIGINT
+      USING last_started_at::BIGINT;
   `);
 
   await pool.query(`
