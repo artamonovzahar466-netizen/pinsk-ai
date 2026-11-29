@@ -1,6 +1,5 @@
 
 
-
 "use strict";
 
 const express = require("express");
@@ -3816,7 +3815,7 @@ function parseStudioProject(raw) {
         if (extracted && extracted.trim()) {
           userParts.push({
             type: "text",
-            text: `\n\nСОДЕРЖИМОЕ ПРИЛОЖЕННОГО ФАЙЛА ${safeFileName(file.originalname)}:\n${extracted.slice(0, 30000)}`
+            text: `\n\nСОДЕРЖИМОЕ ПРИЛОЖЕННОГО ФАЙЛА ${safeFileName(file.originalname)}:\n${extracted.slice(0, 8000)}`
           });
         }
       }
@@ -3971,18 +3970,20 @@ function parseStudioProject(raw) {
       ? 503
       : 500;
 
-    const retrySeconds = Number.isFinite(error.retryAfterMs)
-      ? Math.max(1, Math.ceil(error.retryAfterMs / 1000))
-      : null;
-
     return res.status(status).json({
-      error: error.message && /GROQ_API_KEY/i.test(error.message)
-        ? error.message
-        : error.status === 429
-          ? (retrySeconds
-              ? `Groq временно ограничил генерацию. Подожди ${retrySeconds} сек. и повтори попытку. Лимит составляет 8 000 токенов в минуту; время ожидания меняется в зависимости от нагрузки.`
-              : "Groq временно ограничил генерацию из-за лимита токенов в минуту. Подожди около минуты и попробуй снова.")
-          : error.message || "Не удалось создать сайт. Попробуй изменить описание."
+      error: status === 503
+        ? (error.message && /GROQ_API_KEY/i.test(error.message)
+            ? error.message
+            : error.status === 429
+              ? (error.retryAfterMs
+                  ? "Groq временно ограничил генерацию из-за лимита токенов. Подожди " +
+                    Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
+                    " сек. и повтори запрос."
+                  : "Groq достиг лимита токенов в минуту. Подожди около минуты и повтори запрос.")
+              : "Groq временно недоступен (HTTP " +
+                String(error.status || 503) +
+                "). Попробуй ещё раз через минуту.")
+        : error.message || "Не удалось создать сайт. Попробуй изменить описание."
     });
   }
 });
@@ -4057,7 +4058,7 @@ app.post("/api/design/history", auth, async (req, res) => {
 let groqWebsiteQueue = Promise.resolve();
 let groqWebsiteLastRequestAt = 0;
 const GROQ_WEBSITE_MIN_INTERVAL_MS = 2200; // 27 requests/minute, below the 30 RPM limit
-const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 5500; // leave TPM headroom for input tokens
+const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 3800; // leave room for prompt tokens under the 8k TPM limit
 
 async function runGroqWebsiteRequest(makeRequest) {
   let release;
@@ -4085,8 +4086,11 @@ function groqRetryDelayMs(response, errorData) {
   }
 
   const message = String(errorData?.error?.message || "");
-  const match = message.match(/(?:retry\s+after|try\s+again\s+in)\s+(\d+(?:\.\d+)?)\s*s/i);
-  if (match) return Math.max(1000, Math.min(Number(match[1]) * 1000, 90000));
+  const match = message.match(/retry\s+after\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (match) {
+    // Groq uses a rolling TPM window; add a 1.5s margin to avoid retrying too early.
+    return Math.max(1500, Math.min(Number(match[1]) * 1000 + 1500, 90000));
+  }
   return null;
 }
 
@@ -4146,7 +4150,7 @@ async function askGroqForWebsite(messages) {
           temperature: attempt === 0 ? 0.35 : 0.2,
           max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
           response_format: { type: "text" },
-          reasoning_effort: "medium",
+          reasoning_effort: "low",
           include_reasoning: false
         }),
         signal: AbortSignal.timeout(120000)
@@ -4207,8 +4211,8 @@ async function askGroqForWebsite(messages) {
     const error = new Error(
       response.status === 429
         ? (rateLimitDelay === null
-            ? "Groq достиг лимита запросов или токенов. Подожди около минуты и попробуй снова. Лимит TPM рассчитывается по токенам за минуту."
-            : `Groq временно ограничил генерацию из-за лимита токенов в минуту. Повтори через ${Math.max(1, Math.ceil(rateLimitDelay / 1000))} сек.`)
+            ? "Groq достиг лимита запросов или токенов. Автоматический повтор не выполнен, чтобы не расходовать лимит дальше. Проверь лимиты Groq и повтори позже."
+            : "Groq временно ограничил запрос. Повтори генерацию позже.")
         : code === "json_validate_failed"
           ? "Groq не смог завершить генерацию кода в допустимом формате даже после повторной попытки. Попробуй сократить описание сайта или повторить запрос."
           : message
