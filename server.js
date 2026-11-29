@@ -1,5 +1,12 @@
 
 
+
+
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -4080,7 +4087,44 @@ app.post("/api/design/history", auth, async (req, res) => {
 // ==========================================
 // GROQ — DESIGN STUDIO WEBSITE GENERATION
 // Ordinary chat and data/PDF analysis remain on Gemini.
+// Free-tier protection: serialize requests and respect RPM/TPM limits.
 // ==========================================
+
+let groqWebsiteQueue = Promise.resolve();
+let groqWebsiteLastRequestAt = 0;
+const GROQ_WEBSITE_MIN_INTERVAL_MS = 2200; // 27 requests/minute, below the 30 RPM limit
+const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 5500; // leave TPM headroom for input tokens
+
+async function runGroqWebsiteRequest(makeRequest) {
+  let release;
+  const previous = groqWebsiteQueue;
+  groqWebsiteQueue = new Promise(resolve => { release = resolve; });
+  await previous;
+
+  try {
+    const waitMs = Math.max(0, GROQ_WEBSITE_MIN_INTERVAL_MS - (Date.now() - groqWebsiteLastRequestAt));
+    if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
+    groqWebsiteLastRequestAt = Date.now();
+    return await makeRequest();
+  } finally {
+    release();
+  }
+}
+
+function groqRetryDelayMs(response, errorData) {
+  const retryAfter = response.headers.get("retry-after");
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds)) return Math.max(1000, Math.min(seconds * 1000, 90000));
+    const dateDelay = Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(dateDelay) && dateDelay > 0) return Math.min(dateDelay, 90000);
+  }
+
+  const message = String(errorData?.error?.message || "");
+  const match = message.match(/retry\s+after\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (match) return Math.max(1000, Math.min(Number(match[1]) * 1000, 90000));
+  return null;
+}
 
 async function askGroqForWebsite(messages) {
   const apiKey = process.env.GROQ_API_KEY;
@@ -4126,23 +4170,25 @@ async function askGroqForWebsite(messages) {
           return message;
         });
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: {
-        "Authorization": `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        model: "qwen/qwen3.8-27b",
-        messages: retryMessages,
-        temperature: attempt === 0 ? 0.35 : 0.2,
-        max_completion_tokens: 16000,
-        response_format: { type: "text" },
-        reasoning_effort: "none",
-        reasoning_format: "hidden"
-      }),
-      signal: AbortSignal.timeout(120000)
-    });
+    const response = await runGroqWebsiteRequest(() =>
+      fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${apiKey}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          model: "qwen/qwen3.8-27b",
+          messages: retryMessages,
+          temperature: attempt === 0 ? 0.35 : 0.2,
+          max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
+          response_format: { type: "text" },
+          reasoning_effort: "none",
+          reasoning_format: "hidden"
+        }),
+        signal: AbortSignal.timeout(120000)
+      })
+    );
 
     const data = await response.json().catch(() => ({}));
     if (response.ok) {
@@ -4169,18 +4215,35 @@ async function askGroqForWebsite(messages) {
       message: apiError.message || `Groq API вернул HTTP ${response.status}`
     });
 
-    const canRetry = attempt === 0 && response.status === 400 &&
+    const canRetryFormat = attempt === 0 && response.status === 400 &&
       (code === "json_validate_failed" || Boolean(failedGeneration));
 
-    if (canRetry) continue;
+    // Retry a temporary 429 only when Groq supplies a short retry interval.
+    // Do not blindly retry daily/token quota exhaustion.
+    const rateLimitDelay = response.status === 429
+      ? groqRetryDelayMs(response, data)
+      : null;
+    const canRetryRateLimit = attempt === 0 && rateLimitDelay !== null;
+
+    if (canRetryFormat) continue;
+    if (canRetryRateLimit) {
+      console.warn(`Groq rate limit: waiting ${rateLimitDelay}ms before one retry.`);
+      await new Promise(resolve => setTimeout(resolve, rateLimitDelay));
+      continue;
+    }
 
     const message = apiError.message || `Groq API вернул HTTP ${response.status}`;
     const error = new Error(
-      code === "json_validate_failed"
-        ? "Groq не смог завершить генерацию кода в допустимом формате даже после повторной попытки. Попробуй сократить описание сайта или повторить запрос."
-        : message
+      response.status === 429
+        ? (rateLimitDelay === null
+            ? "Groq достиг лимита запросов или токенов. Автоматический повтор не выполнен, чтобы не расходовать лимит дальше. Проверь лимиты Groq и повтори позже."
+            : "Groq временно ограничил запрос. Повтори генерацию позже.")
+        : code === "json_validate_failed"
+          ? "Groq не смог завершить генерацию кода в допустимом формате даже после повторной попытки. Попробуй сократить описание сайта или повторить запрос."
+          : message
     );
     error.status = response.status === 400 ? 502 : response.status;
+    error.retryAfterMs = rateLimitDelay;
     throw error;
   }
 
