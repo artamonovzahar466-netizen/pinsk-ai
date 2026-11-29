@@ -12,6 +12,7 @@ const multer = require("multer");
 const pdfParse = require("pdf-parse");
 const mammoth = require("mammoth");
 const XLSX = require("xlsx");
+const sharp = require("sharp");
 
 const {
   initGeminiKeysTable,
@@ -3970,20 +3971,22 @@ function parseStudioProject(raw) {
       ? 503
       : 500;
 
+    const generationReason = status === 503
+      ? (error.message && /GROQ_API_KEY/i.test(error.message)
+          ? error.message
+          : error.status === 429
+            ? (error.retryAfterMs
+                ? "Groq временно ограничил генерацию из-за лимита токенов. Подожди " +
+                  Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
+                  " сек. и повтори запрос."
+                : "Groq достиг лимита токенов в минуту. Подожди около минуты и повтори запрос.")
+            : "Groq временно недоступен (HTTP " +
+              String(error.status || 503) +
+              "). Попробуй ещё раз через минуту.")
+      : (error.message || "Внутренняя ошибка сервера. Попробуй изменить описание.");
+
     return res.status(status).json({
-      error: status === 503
-        ? (error.message && /GROQ_API_KEY/i.test(error.message)
-            ? error.message
-            : error.status === 429
-              ? (error.retryAfterMs
-                  ? "Groq временно ограничил генерацию из-за лимита токенов. Подожди " +
-                    Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
-                    " сек. и повтори запрос."
-                  : "Groq достиг лимита токенов в минуту. Подожди около минуты и повтори запрос.")
-              : "Groq временно недоступен (HTTP " +
-                String(error.status || 503) +
-                "). Попробуй ещё раз через минуту.")
-        : error.message || "Не удалось создать сайт. Попробуй изменить описание."
+      error: "Не удалось создать сайт. Причина: " + generationReason
     });
   }
 });
@@ -4242,10 +4245,59 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
 
     if (file) {
       if (isImage(file)) {
-        const mime = fileMime(file);
+        // Перекодируем изображение в стандартный JPEG: исправляем EXIF-поворот,
+        // CMYK/нестандартную цветовую модель и слишком большие размеры.
+        // Это предотвращает часть ошибок Gemini вида "Process input image".
+        let imageBuffer;
+        try {
+          imageBuffer = await sharp(file.buffer, {
+            failOn: "none",
+            limitInputPixels: 100000000
+          })
+            .rotate()
+            .resize({
+              width: 4096,
+              height: 4096,
+              fit: "inside",
+              withoutEnlargement: true
+            })
+            .flatten({ background: "#ffffff" })
+            .jpeg({ quality: 88, mozjpeg: true })
+            .toBuffer();
+        } catch (imageError) {
+          console.error("Data analysis image preparation error:", {
+            name: safeFileName(file.originalname),
+            mime: file.mimetype,
+            size: file.size,
+            message: imageError.message
+          });
+          throw new Error(
+            "Не удалось подготовить изображение. Файл может быть повреждён или иметь неподдерживаемую кодировку. Сохрани его как JPG или PNG и попробуй снова."
+          );
+        }
+
+        if (!imageBuffer || imageBuffer.length < 100) {
+          throw new Error("Изображение пустое или повреждённое. Загрузи другой файл.");
+        }
+
+        console.log("Data analysis image prepared:", {
+          name: safeFileName(file.originalname),
+          originalBytes: file.size,
+          preparedBytes: imageBuffer.length,
+          mime: "image/jpeg"
+        });
+
         userContent = [
-          { type: "text", text: question + "\n\nВнимательно проанализируй прикреплённое изображение: прочитай текст, таблицы и подписи, если они видны." },
-          { type: "image_url", image_url: { url: `data:${mime};base64,${file.buffer.toString("base64")}` } }
+          {
+            type: "text",
+            text: question + "\n\nВнимательно проанализируй прикреплённое изображение: прочитай весь видимый текст, таблицы, подписи, диаграммы и мелкие детали. Если текст нечёткий или часть данных невозможно прочитать, прямо укажи это."
+          },
+          {
+            type: "image_url",
+            image_url: {
+              url: `data:image/jpeg;base64,${imageBuffer.toString("base64")}`
+            }
+          }
         ];
       } else if (path.extname(file.originalname).toLowerCase() === ".pdf") {
         let pdfText = "";
@@ -4327,14 +4379,19 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
     const status = error instanceof multer.MulterError
       ? 400
       : ([429, 502, 503, 504, 529].includes(error.status) ? 503 : 500);
+    const rawMessage = String(error.message || "внутренняя ошибка сервера");
+    const imageProcessingError = /process input image|unable to process input image|image processing/i.test(rawMessage);
+
     res.status(status).json({
       error: error instanceof multer.MulterError
         ? "Ошибка загрузки файла: " + error.message
-        : status === 503
-          ? (error.message && /Gemini|API_KEY/i.test(error.message)
-              ? error.message
-              : "Gemini временно перегружен или ограничил запрос. Попробуй позже.")
-          : "Не удалось выполнить анализ файла: " + (error.message || "внутренняя ошибка сервера")
+        : imageProcessingError
+          ? "Gemini не смог обработать изображение даже после подготовки. Попробуй пересохранить файл в JPG или PNG, уменьшить его размер и загрузить повторно. Подробности: " + rawMessage
+          : status === 503
+            ? (rawMessage && /Gemini|API_KEY/i.test(rawMessage)
+                ? rawMessage
+                : "Gemini временно перегружен или ограничил запрос. Попробуй позже.")
+            : "Не удалось выполнить анализ файла: " + rawMessage
     });
   }
 });
