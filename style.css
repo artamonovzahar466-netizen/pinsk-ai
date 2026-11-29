@@ -1,14 +1,5 @@
 
 
-
-
-
-
-
-
-
-
-
 :root {
   --bg: #101014;
   --sidebar: #17171d;
@@ -1583,3 +1574,17 @@ body:has(.sidebar.open) .composer-area,
 .main:has(#composerArea) > #composerArea[aria-hidden="true"] {
   display: none !important;
 }
+
+
+/* Pinsk: история версий сайтов в Студии дизайна */
+.studio-history-panel { margin-top: 22px; padding: 18px; border: 1px solid var(--border); border-radius: 16px; background: var(--panel); }
+.studio-history-panel h3 { margin: 0 0 6px; }
+.studio-history-panel > p, .studio-history-empty { color: var(--muted); font-size: 13px; }
+.studio-history-item { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:12px 0; border-top:1px solid var(--border); }
+.studio-history-item > div { display:flex; flex-direction:column; gap:4px; min-width:0; }
+.studio-history-item strong { overflow-wrap:anywhere; }
+.studio-history-item small { color:var(--muted); font-size:11px; }
+.studio-history-item button { flex:0 0 auto; }
+.stop-generation-button { cursor:pointer; }
+.stop-generation-button[hidden], .send-button[hidden] { display:none !important; }
+@media (max-width:600px) { .studio-history-item { align-items:flex-start; } }
