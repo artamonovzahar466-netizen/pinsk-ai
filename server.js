@@ -1,11 +1,5 @@
 
 
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -462,6 +456,7 @@ async function initializeDatabase() {
   `, [Date.now()]);
 
   console.log("Pinsk: PostgreSQL подключён и схема проверена.");
+  console.log(`Pinsk: Design Studio использует Gemini (${MODEL}); пауза между генерациями — 180 секунд.`);
 }
 
 
@@ -4069,9 +4064,9 @@ function parseStudioProject(raw) {
     // FINAL PROJECT DATA
     // ==========================================
 
-    const html = String(generated.html || "").trim().slice(0, 120000);
-    const css = String(generated.css || "").trim().slice(0, 120000);
-    const js = String(generated.js || "").trim().slice(0, 120000);
+    const html = String(generated.html || "").trim();
+    const css = String(generated.css || "").trim();
+    const js = String(generated.js || "").trim();
 
     // Проверяем, что это действительно HTML, а не обычный текст.
     const hasHtmlStructure =
@@ -4181,7 +4176,7 @@ app.post("/api/design/history", auth, async (req, res) => {
     const css = String(files.css || "");
     const js = String(files.js || "");
 
-    if (!id || id.length > 100 || !html || html.length > 120000 || css.length > 120000 || js.length > 120000) {
+    if (!id || id.length > 100 || !html) {
       return res.status(400).json({ error: "Некорректные данные проекта." });
     }
 
