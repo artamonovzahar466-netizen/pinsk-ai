@@ -1,14 +1,5 @@
 
 
-
-
-
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -3834,18 +3825,17 @@ function parseStudioProject(raw) {
       "Ты — senior frontend-разработчик и UI/UX-дизайнер Pinsk AI. " +
       designLanguageInstruction + " " +
       "Создавай законченные, адаптивные, визуально качественные сайты. " +
-      "Верни строго один JSON-объект без Markdown и пояснений, с ключами html, css, js. " +
-      "Все три значения должны быть строками. " +
-      "html — содержимое body без тегов style и script; css — полный CSS; js — JavaScript без тегов script. " +
+      "Не используй JSON и не пытайся экранировать HTML внутри JSON. Верни проект ровно в трёх разделах: HTML:, затем полный HTML-код; CSS:, затем полный CSS-код; JavaScript:, затем JS-код. " +
+      "Каждый раздел начинай с отдельной строки с названием. Код можно обрамить соответствующим Markdown code fence. Не добавляй пояснений до, между или после разделов. " +
+      "HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. " +
       "Не используй внешние библиотеки, CDN, внешние шрифты и сетевые запросы. " +
       "Все изображения подключай только через безопасные публичные URL или CSS-градиенты; не выдумывай локальные файлы. " +
       "Код должен работать автономно в sandbox iframe. Добавляй доступность, адаптивность и интерактивность. " +
-      "Все текстовые значения JSON должны быть корректно экранированы. " +
-      "Не помещай CSS или JavaScript внутрь HTML-строки. " +
+      "Не помещай CSS или JavaScript внутрь HTML-раздела. " +
       "Не используй Markdown-ссылки в коде. " +
       "Не заменяй символы CSS обратными слешами. " +
-      "Заполни все три поля: html, css и js. " +
-      "Если интерактивность не нужна, верни пустую строку js, но обязательно создай полный CSS.";
+      "Обязательно выведи все три раздела: HTML, CSS и JavaScript. " +
+      "Если интерактивность не нужна, в разделе JavaScript укажи пустой код, но обязательно создай полный CSS.";
 
     let answer = await askGroqForWebsite([
       {
@@ -3903,14 +3893,10 @@ function parseStudioProject(raw) {
       "Не используй document.write и внешние скрипты. " +
 
       "ФОРМАТ ОТВЕТА: " +
-      "верни только один корректный JSON-объект без Markdown и пояснений. " +
-      "Обязательные ключи: html, css, js. " +
-      "Все значения должны быть строками. " +
-      "html — содержимое body без тегов style и script. " +
-      "css — полный CSS. " +
-      "js — JavaScript без тегов script. " +
-      "Не пропускай CSS. Не заменяй сайт кратким описанием. " +
-      "Правильно экранируй кавычки и переносы строк в JSON.";
+      "НЕ используй JSON. Верни ровно три раздела с отдельными заголовками: HTML:, CSS:, JavaScript:. " +
+      "Под каждым заголовком помести соответствующий полный код. Можно использовать Markdown code fence с языком html, css или js. " +
+      "HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. " +
+      "Не пропускай CSS. Не заменяй сайт кратким описанием. Не добавляй пояснений вне этих трёх разделов.";
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
@@ -3926,8 +3912,9 @@ function parseStudioProject(raw) {
           role: "user",
           content:
             "Создай полноценный готовый сайт по заданию. " +
-            "Не объясняй, как его сделать. Верни сам проект в JSON. " +
-            "Обязательно создай HTML и полный CSS.\n\n" +
+            "Не объясняй, как его сделать. НЕ используй JSON. " +
+            "Верни ровно три раздела: HTML:, CSS:, JavaScript:. " +
+            "Обязательно создай полный HTML и полный CSS.\n\n" +
             (typeof websiteUserContent === "string"
               ? websiteUserContent
               : websiteUserContent.map(part => part.type === "text"
@@ -4092,7 +4079,7 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 // ==========================================
 // GROQ — DESIGN STUDIO WEBSITE GENERATION
-// Data analysis and ordinary chat remain on Gemini.
+// Ordinary chat and data/PDF analysis remain on Gemini.
 // ==========================================
 
 async function askGroqForWebsite(messages) {
@@ -4103,37 +4090,103 @@ async function askGroqForWebsite(messages) {
     throw error;
   }
 
-  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${apiKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      model: "qwen/qwen3.8-27b",
-      messages,
-      temperature: 0.2,
-      max_completion_tokens: 14000,
-      response_format: { type: "json_object" }
-    }),
-    signal: AbortSignal.timeout(120000)
-  });
+  // Qwen 3.8 может вернуть json_validate_failed, если не успевает
+  // завершить ответ в одном проходе. Мы явно запрашиваем обычный текст,
+  // отключаем внутренний reasoning и делаем одну аккуратную повторную попытку.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retryMessages = attempt === 0
+      ? messages
+      : messages.map((message, index) => {
+          if (index !== messages.length - 1 || message.role !== "user") {
+            return message;
+          }
 
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    const message = data?.error?.message || `Groq API вернул HTTP ${response.status}`;
-    const error = new Error(message);
-    error.status = response.status;
+          const retryInstruction =
+            "ВАЖНО: выведи обычный текстовый ответ, не JSON. " +
+            "Используй только заголовки HTML:, CSS:, JavaScript:. " +
+            "Не добавляй рассуждения и пояснения. Полностью закончи каждый раздел.";
+
+          if (typeof message.content === "string") {
+            return {
+              ...message,
+              content: message.content + "\n\n" + retryInstruction
+            };
+          }
+
+          if (Array.isArray(message.content)) {
+            return {
+              ...message,
+              content: [
+                ...message.content,
+                { type: "text", text: retryInstruction }
+              ]
+            };
+          }
+
+          return message;
+        });
+
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "Authorization": `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        model: "qwen/qwen3.8-27b",
+        messages: retryMessages,
+        temperature: attempt === 0 ? 0.35 : 0.2,
+        max_completion_tokens: 16000,
+        response_format: { type: "text" },
+        reasoning_effort: "none",
+        reasoning_format: "hidden"
+      }),
+      signal: AbortSignal.timeout(120000)
+    });
+
+    const data = await response.json().catch(() => ({}));
+    if (response.ok) {
+      const answer = data?.choices?.[0]?.message?.content;
+      if (typeof answer === "string" && answer.trim()) {
+        return answer.trim();
+      }
+
+      const emptyError = new Error(
+        "Groq завершил запрос, но не вернул код сайта. Попробуй повторить запрос."
+      );
+      emptyError.status = 502;
+      throw emptyError;
+    }
+
+    const apiError = data?.error || {};
+    const code = String(apiError.code || "");
+    const failedGeneration = String(apiError.failed_generation || "");
+    console.error("Groq website API error:", {
+      attempt: attempt + 1,
+      status: response.status,
+      code,
+      failed_generation: failedGeneration.slice(0, 1200),
+      message: apiError.message || `Groq API вернул HTTP ${response.status}`
+    });
+
+    const canRetry = attempt === 0 && response.status === 400 &&
+      (code === "json_validate_failed" || Boolean(failedGeneration));
+
+    if (canRetry) continue;
+
+    const message = apiError.message || `Groq API вернул HTTP ${response.status}`;
+    const error = new Error(
+      code === "json_validate_failed"
+        ? "Groq не смог завершить генерацию кода в допустимом формате даже после повторной попытки. Попробуй сократить описание сайта или повторить запрос."
+        : message
+    );
+    error.status = response.status === 400 ? 502 : response.status;
     throw error;
   }
 
-  const answer = data?.choices?.[0]?.message?.content;
-  if (typeof answer !== "string" || !answer.trim()) {
-    const error = new Error("Groq не вернул код сайта. Попробуй повторить запрос.");
-    error.status = 502;
-    throw error;
-  }
-  return answer.trim();
+  const retryError = new Error("Groq не смог завершить генерацию сайта. Попробуй ещё раз.");
+  retryError.status = 502;
+  throw retryError;
 }
 
 // ==========================================
@@ -4157,11 +4210,47 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
           { type: "image_url", image_url: { url: `data:${mime};base64,${file.buffer.toString("base64")}` } }
         ];
       } else if (path.extname(file.originalname).toLowerCase() === ".pdf") {
-        try { content = await extractFileText(file); } catch (pdfError) { console.warn("PDF text extraction fallback:", pdfError.message); }
-        if (!content.trim()) {
-          return res.status(422).json({ error: "Не удалось извлечь текст из PDF. Если это скан без текстового слоя, сохрани страницы как изображения и загрузи их отдельно." });
+        let pdfText = "";
+
+        try {
+          pdfText = await extractFileText(file);
+        } catch (pdfError) {
+          // Даже если pdf-parse не справился, Gemini умеет читать сам PDF,
+          // включая сканы и страницы без текстового слоя.
+          console.warn(
+            "PDF text extraction failed; sending original PDF to Gemini:",
+            pdfError.message
+          );
         }
-        userContent = question + "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) + "\n\nИзвлечённый текст:\n" + content;
+
+        if (pdfText && pdfText.trim()) {
+          content = pdfText.trim();
+          userContent = question +
+            "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) +
+            "\n\nИзвлечённый текст документа:\n" + content;
+        } else {
+          console.log(
+            "PDF has no extractable text; using Gemini native PDF input:",
+            safeFileName(file.originalname)
+          );
+
+          userContent = [
+            {
+              type: "text",
+              text: question + "\n\n" +
+                "Проанализируй приложенный PDF целиком. Если это скан, " +
+                "распознай текст непосредственно со страниц. Изучи таблицы, " +
+                "подписи, изображения и структуру документа. Не ограничивайся " +
+                "сообщением о том, что текстовый слой отсутствует."
+            },
+            {
+              type: "file_data",
+              file_data: {
+                url: `data:application/pdf;base64,${file.buffer.toString("base64")}`
+              }
+            }
+          ];
+        }
       } else {
         content = await extractFileText(file);
         if (!content.trim()) {
@@ -4339,3 +4428,4 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
+
