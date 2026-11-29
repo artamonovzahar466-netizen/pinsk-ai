@@ -1,5 +1,12 @@
 
 
+
+
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -4081,7 +4088,7 @@ app.post("/api/design/history", auth, async (req, res) => {
 let groqWebsiteQueue = Promise.resolve();
 let groqWebsiteLastRequestAt = 0;
 const GROQ_WEBSITE_MIN_INTERVAL_MS = 2200; // 27 requests/minute, below the 30 RPM limit
-const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 5500; // maximum output per website-generation request
+const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 5500; // ориентир до ~22 000 символов кода; API принимает токены, не символы
 
 async function runGroqWebsiteRequest(makeRequest) {
   let release;
@@ -4160,6 +4167,25 @@ async function askGroqForWebsite(messages) {
           return message;
         });
 
+    // Просим модель уложить готовый код примерно в 22 000 символов.
+    // Не обрезаем результат программно: это могло бы повредить HTML/CSS/JS.
+    const boundedMessages = retryMessages.map((message, index) => {
+      if (index !== retryMessages.length - 1 || message.role !== "user") return message;
+      const sizeInstruction =
+        "\n\nОГРАНИЧЕНИЕ ОБЪЁМА: итоговый код HTML, CSS и JavaScript вместе " +
+        "должен быть примерно до 22 000 символов. Это ориентир по символам, " +
+        "а не требование вывести ровно столько. Если нужно, упрощай оформление " +
+        "и сокращай повторяющийся код, но обязательно выведи все три раздела " +
+        "полностью и закрой все теги/скобки. Не обрывай код на середине.";
+      if (typeof message.content === "string") {
+        return { ...message, content: message.content + sizeInstruction };
+      }
+      if (Array.isArray(message.content)) {
+        return { ...message, content: [...message.content, { type: "text", text: sizeInstruction }] };
+      }
+      return message;
+    });
+
     const response = await runGroqWebsiteRequest(() =>
       fetch("https://api.groq.com/openai/v1/chat/completions", {
         method: "POST",
@@ -4169,11 +4195,11 @@ async function askGroqForWebsite(messages) {
         },
         body: JSON.stringify({
           model: "openai/gpt-oss-120b",
-          messages: retryMessages,
+          messages: boundedMessages,
           temperature: attempt === 0 ? 0.35 : 0.2,
           max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
           response_format: { type: "text" },
-          reasoning_effort: "high",
+          reasoning_effort: "medium",
           include_reasoning: false
         }),
         signal: AbortSignal.timeout(120000)
