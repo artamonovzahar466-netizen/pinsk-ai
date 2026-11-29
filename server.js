@@ -1224,6 +1224,7 @@ app.post("/api/auth/login", async (req, res) => {
     });
   }
 });
+
 // ==========================================
 // PASSWORD RECOVERY — ШАГ 1
 // ОТПРАВКА КОДА НА EMAIL
@@ -2376,86 +2377,62 @@ app.post("/api/search", auth, async (req, res) => {
 
 
 // ==========================================
-// SAVE GENERATED ARTIFACT TO CHAT HISTORY
+// CHAT HISTORY
 // ==========================================
 
-async function saveGeneratedArtifact(
-  userId,
-  type,
-  prompt,
-  artifact,
-  conversationId = null
-) {
-  const client = await pool.connect();
-
+app.get("/api/history", auth, async (req, res) => {
   try {
-    await client.query("BEGIN");
+    const result = await pool.query(`
+      SELECT id, title, created_at
+      FROM conversations
+      WHERE user_id = $1
+        AND COALESCE(title, '') NOT LIKE '[VOICE]%'
+      ORDER BY created_at DESC
+    `, [req.user.id]);
 
-    let conversation;
-
-    if (conversationId) {
-      const existing = await client.query(
-        `SELECT id
-         FROM conversations
-         WHERE id = $1 AND user_id = $2
-         FOR UPDATE`,
-        [conversationId, userId]
-      );
-
-      if (!existing.rows.length) {
-        throw new Error("Переписка не найдена.");
-      }
-
-      conversation = existing.rows[0];
-    } else {
-      const titlePrefix =
-        type === "image" ? "Изображение: " : "Сайт: ";
-
-      const title = (
-        titlePrefix + String(prompt || "").trim()
-      ).slice(0, 60);
-
-      const created = await client.query(
-        `INSERT INTO conversations (user_id, title, created_at)
-         VALUES ($1, $2, NOW())
-         RETURNING id`,
-        [userId, title || "Новый чат"]
-      );
-
-      conversation = created.rows[0];
-    }
-
-    // Сохраняем запрос пользователя.
-    await client.query(
-      `INSERT INTO messages (conversation_id, role, content, created_at)
-       VALUES ($1, 'user', $2, NOW())`,
-      [conversation.id, String(prompt || "").trim()]
-    );
-
-    // Сохраняем результат генерации.
-    const messageContent = JSON.stringify({
-      __pinskType: type,
-      prompt: String(prompt || ""),
-      ...artifact
-    });
-
-    await client.query(
-      `INSERT INTO messages (conversation_id, role, content, created_at)
-       VALUES ($1, 'assistant', $2, NOW())`,
-      [conversation.id, messageContent]
-    );
-
-    await client.query("COMMIT");
-
-    return conversation.id;
+    res.json(result.rows);
 
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
-    throw error;
-  } finally {
-    client.release();
+    console.error("History error:", error.message);
+
+    res.status(500).json({
+      error: "Не удалось получить историю."
+    });
   }
-}
+});
+
+app.get("/api/history/:id", auth, async (req, res) => {
+  try {
+    const conversation = await pool.query(`
+      SELECT id
+      FROM conversations
+      WHERE id = $1 AND user_id = $2
+    `, [req.params.id, req.user.id]);
+
+    if (!conversation.rows.length) {
+      return res.status(404).json({
+        error: "Чат не найден."
+      });
+    }
+
+    const result = await pool.query(`
+      SELECT role, content, created_at
+      FROM messages
+      WHERE conversation_id = $1
+      ORDER BY id ASC
+    `, [req.params.id]);
+
+    res.json(result.rows);
+
+  } catch (error) {
+    console.error("History detail error:", error.message);
+
+    res.status(500).json({
+      error: "Не удалось получить сообщения."
+    });
+  }
+});
+
 
 // ==========================================
 // MEMORY
@@ -3442,32 +3419,14 @@ async function imageGenerationHandler(req, res) {
     const imagePrompt = await translateImagePrompt(prompt, language);
     const result = await generateCloudflareImage(imagePrompt);
 
-   const imageData =
-  `data:${result.mimeType};base64,${result.data}`;
-
-const conversationId = await saveGeneratedArtifact(
-  req.user.id,
-  "image",
-  prompt,
-  {
-    image: imageData,
-    mimeType: result.mimeType,
-    model: IMAGE_MODEL,
-    text: result.text || ""
-  },
-  req.body.conversationId || null
-);
-
-return res.json({
-  success: true,
-  model: IMAGE_MODEL,
-  image: imageData,
-  mimeType: result.mimeType,
-  text: result.text,
-  conversationId,
-  savedToHistory: true,
-  usage: await getUsage(req.user.id)
-});
+    res.json({
+      success: true,
+      model: IMAGE_MODEL,
+      image: `data:${result.mimeType};base64,${result.data}`,
+      mimeType: result.mimeType,
+      text: result.text,
+      usage: await getUsage(req.user.id)
+    });
 
   } catch (error) {
     console.error(
@@ -3556,7 +3515,7 @@ app.post("/api/design/generate", auth, async (req, res) => {
       }
     }
 
-   
+
 
 // ==========================================
 // PARSE DESIGN STUDIO RESPONSE
@@ -3794,7 +3753,7 @@ function parseStudioProject(raw) {
 
     let generated = parseStudioProject(answer);
 
-    
+
     // ==========================================
     // RETRY IF RESPONSE FORMAT IS INVALID
     // ==========================================
@@ -3883,7 +3842,7 @@ function parseStudioProject(raw) {
       );
     }
 
-   
+
     // ==========================================
     // FINAL PROJECT DATA
     // ==========================================
@@ -3926,26 +3885,12 @@ function parseStudioProject(raw) {
       hasCss: Boolean(css)
     });
 
-  const conversationId = await saveGeneratedArtifact(
-  req.user.id,
-  "website",
-  prompt,
-  {
-    html,
-    css,
-    js
-  },
-  req.body.conversationId || null
-);
-
-return res.json({
-  success: true,
-  html,
-  css,
-  js,
-  conversationId,
-  savedToHistory: true
-});
+    return res.json({
+      success: true,
+      html,
+      css,
+      js
+    });
 
   } catch (error) {
     console.error(
