@@ -8,6 +8,7 @@
 
 
 
+
 :root {
   --bg: #101014;
   --sidebar: #17171d;
@@ -1575,3 +1576,9 @@ body:has(.sidebar.open) .composer-area,
   }
 }
 
+
+
+/* Дополнительные состояния восстановления пароля и диктовки */
+.auth-box .success-text { color: #a9e6bd; font-size: 13px; }
+.auth-box #forgotPasswordLink { display: inline-block; margin-top: 2px; }
+.composer .composer-mic-button.recording { color: #ff8b9b !important; background: #ff8b9b18 !important; border-color: #ff8b9b55 !important; }
