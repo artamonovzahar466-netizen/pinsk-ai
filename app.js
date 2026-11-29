@@ -1,11 +1,5 @@
 
 
-
-
-
-
-
-
 "use strict";
 
 /* =========================================
@@ -143,8 +137,6 @@ if (language === "ru") language = "ru-RU";
 if (language === "en") language = "en-GB";
 if (!APP_LANGUAGE_CODES.includes(language)) language = "ru-RU";
 let recognition = null;
-let inlineVoiceActive = false;
-let inlineVoiceFinalTranscript = "";
 let voiceActive = false;
 let voiceChatId = null;
 let voiceBusy = false;
@@ -177,127 +169,6 @@ let selectedFiles = [];
 let temporaryUrls = [];
 let studioFiles = { html: "", css: "", js: "" };
 let studioActiveTab = "html";
-let activeChatController = null;
-let studioHistory = [];
-let studioActiveMode = "image";
-let studioWebsiteTask = null;
-let studioCurrentVersionId = null;
-let studioHistorySaveTimer = null;
-
-function studioStorageKey() {
-  const account = String(currentUser?.email || currentUser?.id || "guest").toLowerCase();
-  return `pinsk_studio_state_${account}`;
-}
-
-function readStudioState() {
-  try {
-    return JSON.parse(localStorage.getItem(studioStorageKey()) || "null") || {};
-  } catch {
-    return {};
-  }
-}
-
-function saveStudioState() {
-  if (!currentUser) return;
-  const editor = $("studioCodeEditor");
-  if (editor && studioActiveTab) studioFiles[studioActiveTab] = editor.value;
-  const state = {
-    files: studioFiles,
-    activeTab: studioActiveTab,
-    activeMode: studioActiveMode,
-    websitePrompt: $("studioWebsitePrompt")?.value ?? readStudioState().websitePrompt ?? "",
-    imagePrompt: $("studioImagePrompt")?.value ?? readStudioState().imagePrompt ?? "",
-    history: studioHistory.slice(0, 30),
-    currentVersionId: studioCurrentVersionId,
-    savedAt: Date.now()
-  };
-  try { localStorage.setItem(studioStorageKey(), JSON.stringify(state)); }
-  catch (error) { console.warn("Не удалось сохранить Студию дизайна:", error); }
-}
-
-function saveStudioVersion(prompt, files) {
-  const item = {
-    id: makeId(),
-    title: String(prompt || "Новый сайт").trim().slice(0, 90) || "Новый сайт",
-    prompt: String(prompt || ""),
-    files: { html: String(files.html || ""), css: String(files.css || ""), js: String(files.js || "") },
-    createdAt: Date.now()
-  };
-  studioHistory = [item, ...studioHistory.filter(entry => entry.id !== item.id)].slice(0, 30);
-  studioCurrentVersionId = item.id;
-  saveStudioState();
-  renderStudioHistory();
-
-  // Локальная копия сохраняется сразу; серверная — дополнительно в Supabase.
-  api("/api/design/history", {
-    method: "POST",
-    body: JSON.stringify(item)
-  }).catch(error => {
-    console.warn("Не удалось синхронизировать историю сайтов:", error.message);
-  });
-  return item;
-}
-
-function flushStudioHistorySave() {
-  if (!studioHistorySaveTimer) return;
-  clearTimeout(studioHistorySaveTimer);
-  studioHistorySaveTimer = null;
-
-  const item = studioHistory.find(entry => entry.id === studioCurrentVersionId);
-  if (!item) return;
-  api("/api/design/history", {
-    method: "POST",
-    body: JSON.stringify(item)
-  }).catch(error => {
-    console.warn("Не удалось сохранить изменения сайта на сервере:", error.message);
-  });
-}
-
-function persistEditedStudioVersion() {
-  const item = studioHistory.find(entry => entry.id === studioCurrentVersionId);
-  if (!item) {
-    saveStudioState();
-    return;
-  }
-
-  item.files = {
-    html: String(studioFiles.html || ""),
-    css: String(studioFiles.css || ""),
-    js: String(studioFiles.js || "")
-  };
-  item.updatedAt = Date.now();
-  saveStudioState();
-
-  if (studioHistorySaveTimer) clearTimeout(studioHistorySaveTimer);
-  studioHistorySaveTimer = setTimeout(() => {
-    studioHistorySaveTimer = null;
-    api("/api/design/history", {
-      method: "POST",
-      body: JSON.stringify(item)
-    }).catch(error => {
-      console.warn("Не удалось сохранить изменения сайта на сервере:", error.message);
-    });
-  }, 800);
-}
-
-function restoreStudioVersion(id) {
-  const item = studioHistory.find(entry => entry.id === id);
-  if (!item) return;
-  studioFiles = { ...item.files };
-  studioCurrentVersionId = item.id;
-  studioActiveTab = "html";
-  studioActiveMode = "website";
-  if ($("studioWebsitePrompt")) $("studioWebsitePrompt").value = item.prompt || "";
-  if ($("studioWebsitePanel")) $("studioWebsitePanel").hidden = false;
-  if ($("studioImagePanel")) $("studioImagePanel").hidden = true;
-  document.querySelectorAll("[data-studio-mode]").forEach(button => button.classList.toggle("active", button.dataset.studioMode === "website"));
-  if ($("studioWorkspace")) $("studioWorkspace").hidden = false;
-  if ($("studioCodeEditor")) $("studioCodeEditor").value = studioFiles.html;
-  document.querySelectorAll("[data-studio-file]").forEach(button => button.classList.toggle("active", button.dataset.studioFile === "html"));
-  updateStudioPreview();
-  saveStudioState();
-  toast("Проект восстановлен из истории Студии.");
-}
 
 /* =========================================
    ХРАНИЛИЩЕ
@@ -780,89 +651,95 @@ function showEmailVerification(email) {
   });
 }
 
-function showForgotPassword(prefillEmail = "") {
-  showModal(`
-    <div class="auth-box">
-      <h2>Восстановление пароля</h2>
-      <p>Укажи email аккаунта. Мы отправим шестизначный код подтверждения.</p>
-      <label>Email</label>
-      <input id="forgotEmail" type="email" value="${escapeHTML(prefillEmail)}" placeholder="example@mail.com">
-      <button class="primary-button" id="forgotSendCode">Отправить код</button>
-      <p id="forgotError" class="error-text" role="alert"></p>
-      <p class="auth-switch"><a href="#" id="forgotBackLogin">Вернуться ко входу</a></p>
-    </div>
-  `);
-  $("forgotBackLogin")?.addEventListener("click", event => { event.preventDefault(); showAuth("login"); });
-  $("forgotEmail")?.addEventListener("keydown", event => { if (event.key === "Enter") $("forgotSendCode")?.click(); });
-  $("forgotSendCode")?.addEventListener("click", async () => {
-    const email = $("forgotEmail")?.value.trim().toLowerCase() || "";
-    const error = $("forgotError");
-    const button = $("forgotSendCode");
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { error.textContent = "Введи правильный email."; return; }
-    button.disabled = true; button.textContent = "Отправляем..."; error.textContent = "";
-    try {
-      const result = await api("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
-      showResetCodeStep(email, result.message || "Если аккаунт существует, код отправлен на почту.");
-    } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Отправить код"; }
-  });
-}
+function showForgotPassword(initialEmail = "") {
+  let recoveryEmail = String(initialEmail || "").trim().toLowerCase();
+  let verifiedCode = "";
 
-function showResetCodeStep(email, notice = "") {
-  showModal(`
-    <div class="auth-box">
-      <h2>Проверь почту</h2>
-      <p>${escapeHTML(notice)}</p>
-      <label>Код из письма</label>
-      <input id="resetCode" inputmode="numeric" maxlength="6" placeholder="123456">
-      <button class="primary-button" id="verifyResetCode">Подтвердить код</button>
-      <p id="resetCodeError" class="error-text" role="alert"></p>
-      <p class="auth-switch"><a href="#" id="resetBackEmail">Изменить email</a></p>
-    </div>
-  `);
-  $("resetBackEmail")?.addEventListener("click", event => { event.preventDefault(); showForgotPassword(email); });
-  $("resetCode")?.addEventListener("keydown", event => { if (event.key === "Enter") $("verifyResetCode")?.click(); });
-  $("verifyResetCode")?.addEventListener("click", async () => {
-    const code = $("resetCode")?.value.trim() || "";
-    const error = $("resetCodeError");
-    const button = $("verifyResetCode");
-    if (!/^\d{6}$/.test(code)) { error.textContent = "Введи шестизначный код."; return; }
-    button.disabled = true; button.textContent = "Проверяем..."; error.textContent = "";
-    try {
-      const result = await api("/api/auth/verify-reset-code", { method: "POST", body: JSON.stringify({ email, code }) });
-      showSetNewPassword(email, code, result.message || "Код подтверждён.");
-    } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Подтвердить код"; }
-  });
-}
+  const renderRequest = (message = "") => {
+    showModal(`
+      <div class="auth-box">
+        <h2>Восстановление пароля</h2>
+        <p>Укажи email, привязанный к аккаунту Pinsk. Мы отправим шестизначный код.</p>
+        <label>Email</label>
+        <input id="recoveryEmail" type="email" autocomplete="email" placeholder="example@mail.com" value="${escapeHTML(recoveryEmail)}">
+        <button class="primary-button" id="recoverySendCode">Отправить код</button>
+        <p id="recoveryError" class="error-text">${escapeHTML(message)}</p>
+        <p class="auth-switch"><a href="#" id="recoveryBackLogin">Вернуться ко входу</a></p>
+      </div>
+    `);
+    $("recoveryBackLogin")?.addEventListener("click", e => { e.preventDefault(); showAuth("login"); });
+    $("recoverySendCode")?.addEventListener("click", async () => {
+      const email = $("recoveryEmail")?.value.trim().toLowerCase() || "";
+      const error = $("recoveryError");
+      const button = $("recoverySendCode");
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { error.textContent = "Введи правильный email."; return; }
+      button.disabled = true; button.textContent = "Отправка..."; error.textContent = "";
+      try {
+        const data = await api("/api/auth/forgot-password", { method: "POST", body: JSON.stringify({ email }) });
+        recoveryEmail = email;
+        renderVerify(data.message || "Если аккаунт существует, код отправлен на почту.");
+      } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Отправить код"; }
+    });
+  };
 
-function showSetNewPassword(email, code, notice = "") {
-  showModal(`
-    <div class="auth-box">
-      <h2>Новый пароль</h2>
-      <p>${escapeHTML(notice)}</p>
-      <label>Новый пароль</label>
-      <input id="newPassword" type="password" minlength="8" maxlength="128" placeholder="Минимум 8 символов">
-      <label>Повтори пароль</label>
-      <input id="repeatNewPassword" type="password" minlength="8" maxlength="128" placeholder="Повтори новый пароль">
-      <button class="primary-button" id="saveNewPassword">Сохранить пароль</button>
-      <p id="newPasswordError" class="error-text" role="alert"></p>
-    </div>
-  `);
-  ["newPassword", "repeatNewPassword"].forEach(id => $(id)?.addEventListener("keydown", event => { if (event.key === "Enter") $("saveNewPassword")?.click(); }));
-  $("saveNewPassword")?.addEventListener("click", async () => {
-    const password = $("newPassword")?.value || "";
-    const passwordRepeat = $("repeatNewPassword")?.value || "";
-    const error = $("newPasswordError");
-    const button = $("saveNewPassword");
-    if (password.length < 8 || password.length > 128) { error.textContent = "Пароль должен содержать от 8 до 128 символов."; return; }
-    if (password !== passwordRepeat) { error.textContent = "Пароли не совпадают."; return; }
-    button.disabled = true; button.textContent = "Сохраняем..."; error.textContent = "";
-    try {
-      await api("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ email, code, password, passwordRepeat }) });
-      showAuth("login");
-      if ($("authEmail")) $("authEmail").value = email;
-      toast("Пароль успешно изменён. Теперь войди с новым паролем.");
-    } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Сохранить пароль"; }
-  });
+  const renderVerify = (notice = "") => {
+    showModal(`
+      <div class="auth-box">
+        <h2>Проверь почту</h2>
+        <p>Введи код из письма, отправленного на <strong>${escapeHTML(recoveryEmail)}</strong>.</p>
+        <label>Шестизначный код</label>
+        <input id="recoveryCode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000">
+        <button class="primary-button" id="recoveryVerifyCode">Подтвердить код</button>
+        <p id="recoveryNotice" class="success-text">${escapeHTML(notice)}</p>
+        <p id="recoveryError" class="error-text"></p>
+        <p class="auth-switch"><a href="#" id="recoveryBackRequest">Изменить email / запросить код снова</a></p>
+      </div>
+    `);
+    $("recoveryBackRequest")?.addEventListener("click", e => { e.preventDefault(); renderRequest(); });
+    $("recoveryCode")?.addEventListener("input", e => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); });
+    $("recoveryVerifyCode")?.addEventListener("click", async () => {
+      const code = $("recoveryCode")?.value.trim() || "";
+      const error = $("recoveryError"); const button = $("recoveryVerifyCode");
+      if (!/^\d{6}$/.test(code)) { error.textContent = "Введи шестизначный код."; return; }
+      button.disabled = true; button.textContent = "Проверка..."; error.textContent = "";
+      try {
+        await api("/api/auth/verify-reset-code", { method: "POST", body: JSON.stringify({ email: recoveryEmail, code }) });
+        verifiedCode = code;
+        renderNewPassword();
+      } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Подтвердить код"; }
+    });
+  };
+
+  const renderNewPassword = () => {
+    showModal(`
+      <div class="auth-box">
+        <h2>Новый пароль</h2>
+        <p>Придумай новый пароль длиной не менее 8 символов.</p>
+        <label>Новый пароль</label>
+        <input id="recoveryPassword" type="password" autocomplete="new-password" placeholder="Новый пароль">
+        <label>Повтори пароль</label>
+        <input id="recoveryPasswordRepeat" type="password" autocomplete="new-password" placeholder="Повтори новый пароль">
+        <button class="primary-button" id="recoverySavePassword">Сохранить новый пароль</button>
+        <p id="recoveryError" class="error-text"></p>
+      </div>
+    `);
+    $("recoverySavePassword")?.addEventListener("click", async () => {
+      const password = $("recoveryPassword")?.value || "";
+      const passwordRepeat = $("recoveryPasswordRepeat")?.value || "";
+      const error = $("recoveryError"); const button = $("recoverySavePassword");
+      if (password.length < 8) { error.textContent = "Пароль должен содержать минимум 8 символов."; return; }
+      if (password !== passwordRepeat) { error.textContent = "Пароли не совпадают."; return; }
+      button.disabled = true; button.textContent = "Сохранение..."; error.textContent = "";
+      try {
+        const data = await api("/api/auth/reset-password", { method: "POST", body: JSON.stringify({ email: recoveryEmail, code: verifiedCode, password, passwordRepeat }) });
+        toast(data.message || "Пароль успешно изменён.");
+        showAuth("login");
+        const emailInput = $("authEmail"); if (emailInput) emailInput.value = recoveryEmail;
+      } catch (err) { error.textContent = err.message; button.disabled = false; button.textContent = "Сохранить новый пароль"; }
+    });
+  };
+
+  renderRequest();
 }
 
 function showAuth(mode = "login") {
@@ -890,7 +767,7 @@ function showAuth(mode = "login") {
 
       <p id="authError" class="error-text"></p>
 
-      ${!register ? '<p class="auth-switch"><a href="#" id="forgotPasswordLink">Забыли пароль?</a></p>' : ""}
+      ${!register ? `<p class="auth-switch"><a href="#" id="forgotPasswordLink">Забыли пароль?</a></p>` : ""}
 
       <p class="auth-switch">
         ${register ? "Уже есть аккаунт?" : "Нет аккаунта?"}
@@ -906,7 +783,7 @@ function showAuth(mode = "login") {
 
   $("forgotPasswordLink")?.addEventListener("click", event => {
     event.preventDefault();
-    showForgotPassword($("authEmail")?.value.trim() || "");
+    showForgotPassword($("authEmail")?.value || "");
   });
 
   const submit = async () => {
@@ -1401,73 +1278,10 @@ function addSelectedFiles(files) {
   renderAttachmentPreview();
 }
 
-function installClipboardPaste() {
-  if (window.__pinskClipboardPasteInstalled) return;
-  window.__pinskClipboardPasteInstalled = true;
-
-  document.addEventListener("paste", event => {
-    const items = Array.from(event.clipboardData?.items || []);
-    const pastedImages = items
-      .filter(item => item.kind === "file" && /^image\/(png|jpeg|webp|gif)$/i.test(item.type))
-      .map(item => item.getAsFile())
-      .filter(Boolean);
-
-    if (!pastedImages.length) return;
-
-    event.preventDefault();
-    const stamp = Date.now();
-    const files = pastedImages.map((file, index) => {
-      const extension = file.type === "image/jpeg" ? "jpg" :
-        file.type === "image/webp" ? "webp" :
-        file.type === "image/gif" ? "gif" : "png";
-      return new File([file], `pinsk-screenshot-${stamp}-${index + 1}.${extension}`, {
-        type: file.type,
-        lastModified: stamp
-      });
-    });
-
-    // На странице анализа скриншот сразу становится выбранным файлом для Gemini.
-    if (currentPage === "analysis" && $("analysisFile")) {
-      const file = files[0];
-      if (file.size > 12 * 1024 * 1024) {
-        toast("Скриншот превышает ограничение 12 МБ.");
-        return;
-      }
-      selectedAnalysisFile = file;
-      const label = $("analysisFileName");
-      if (label) label.textContent = `Выбран скриншот из буфера обмена: ${file.name}`;
-      toast("Скриншот добавлен к анализу Gemini.");
-      return;
-    }
-
-    const before = selectedFiles.length;
-    addSelectedFiles(files);
-    const added = selectedFiles.length - before;
-    if (added > 0) {
-      if (currentPage === "studio" && studioActiveMode === "image") {
-        toast("Скриншот прикреплён. Его можно отправить в чат или использовать как референс сайта; генератор изображений работает по текстовому описанию.");
-      } else {
-        toast(added === 1
-          ? "Скриншот прикреплён. Его можно отправить в чат или использовать как референс сайта."
-          : `Скриншотов прикреплено: ${added}`);
-      }
-    }
-  });
-}
-
 function renderAttachmentPreview() {
-  // В чате используем штатный контейнер, в остальных разделах — общую панель вложений.
-  let container = $("selectedFiles");
-  if (container) $("pinskGlobalSelectedFiles")?.remove();
-  if (!container) container = $("pinskGlobalSelectedFiles");
-  if (!container && selectedFiles.length) {
-    if (!container) {
-      container = document.createElement("div");
-      container.id = "pinskGlobalSelectedFiles";
-      container.setAttribute("aria-live", "polite");
-      document.body.appendChild(container);
-    }
-  }
+  // Используем контейнер, который уже находится в HTML внутри формы.
+  const container = $("selectedFiles");
+
   if (!container) return;
 
   // Освобождаем старые URL изображений перед повторной отрисовкой.
@@ -1477,7 +1291,6 @@ function renderAttachmentPreview() {
 
   if (!selectedFiles.length) {
     container.style.display = "none";
-    if (container.id === "pinskGlobalSelectedFiles") container.remove();
     return;
   }
 
@@ -1730,20 +1543,7 @@ async function openChat(id) {
       : result.messages || [];
 
     messages.forEach(message => {
-      let storedImage = null;
-      let messageContent = message.content;
-
-      if (message.role === "assistant" && typeof message.content === "string") {
-        try {
-          const parsed = JSON.parse(message.content);
-          if (parsed && parsed.__pinskGeneratedImage === true) {
-            storedImage = parsed.image || "";
-            messageContent = parsed.text || "Изображение создано.";
-          }
-        } catch {}
-      }
-
-      renderMessage(message.role, messageContent, storedImage ? { image: storedImage } : {});
+      renderMessage(message.role, message.content);
     });
 
     renderHistory();
@@ -1760,17 +1560,9 @@ async function openChat(id) {
 
 function setSendingState(value) {
   isSending = value;
+
   const sendButton = $("sendButton");
-  const stopButton = $("stopGenerationButton");
-  if (sendButton) {
-    sendButton.disabled = false;
-    sendButton.hidden = Boolean(value);
-  }
-  if (stopButton) {
-    stopButton.disabled = false;
-    stopButton.textContent = "■";
-    stopButton.hidden = !value;
-  }
+  if (sendButton) sendButton.disabled = value;
 }
 
 function createLoadingMessage(text = "Pinsk думает...") {
@@ -1808,9 +1600,8 @@ function isImageGenerationRequest(value) {
   // Упоминания изображения
   const image = /(?:^|[^\p{L}\p{N}_])(?:картин\p{L}*|изображен\p{L}*|иллюстрац\p{L}*|рисунк\p{L}*|арт\p{L}*|фото\p{L}*|обложк\p{L}*|постер\p{L}*|image|picture|illustration|artwork|poster|cover|wallpaper|logo)(?=$|[^\p{L}\p{N}_])/iu;
 
-  return directDrawing.test(text) ||
-    ru.test(text) || ruReverse.test(text) || en.test(text) || enReverse.test(text) ||
-    (action.test(text) && image.test(text));
+  return ru.test(text) || ruReverse.test(text) || en.test(text) || enReverse.test(text) ||
+    directDrawing.test(text) || (action.test(text) && image.test(text));
 }
 
 async function sendMessage(value, options = {}) {
@@ -1824,7 +1615,6 @@ async function sendMessage(value, options = {}) {
   if (!message && !files.length) return;
 
   setSendingState(true);
-  if (!options.voiceSession) activeChatController = new AbortController();
 
   if (currentPage === "chat" && $("welcome")) {
     $("welcome").style.display = "none";
@@ -1846,17 +1636,9 @@ async function sendMessage(value, options = {}) {
 
   try {
     if (generateImage) {
-      // Изображения сохраняются как обычные сообщения текущего чата.
-      currentChatId = currentChatId || makeId();
-
       const data = await api("/api/images/generate", {
         method: "POST",
-        body: JSON.stringify({
-          prompt: message,
-          language,
-          conversationId: currentChatId
-        }),
-        signal: activeChatController?.signal
+        body: JSON.stringify({ prompt: message, language })
       });
 
       loading?.remove();
@@ -1874,7 +1656,6 @@ async function sendMessage(value, options = {}) {
       renderMessage("assistant", answer, { image });
 
       await loadUsage();
-      await loadHistory();
 
     } else {
       const formData = new FormData();
@@ -1910,8 +1691,7 @@ async function sendMessage(value, options = {}) {
       } else {
         data = await api("/api/chat", {
           method: "POST",
-          body: formData,
-          signal: activeChatController?.signal
+          body: formData
         });
       }
 
@@ -1937,19 +1717,17 @@ async function sendMessage(value, options = {}) {
 
   } catch (error) {
     loading?.remove();
-    if (error?.name === "AbortError" || activeChatController?.signal.aborted) {
-      if (!options.voiceSession) renderMessage("assistant", "Генерация остановлена. Можешь дописать запрос и отправить его снова.");
-      else setVoiceStatus("Запрос остановлен.", "idle");
-    } else if (options.voiceSession) {
+    if (options.voiceSession) {
       setVoiceStatus("Ошибка голосового ответа: " + error.message, "error");
-      toast(error.message);
     } else {
-      renderMessage("assistant", "Не удалось выполнить запрос: " + error.message);
-      toast(error.message);
+      renderMessage(
+        "assistant",
+        "Не удалось выполнить запрос: " + error.message
+      );
     }
+    toast(error.message);
 
   } finally {
-    if (!options.voiceSession) activeChatController = null;
     setSendingState(false);
     if (options.voiceSession) {
       voiceBusy = false;
@@ -1980,33 +1758,6 @@ function installComposerControls() {
   const composerTools = form.querySelector(".composer-tools");
   const composerLeft = form.querySelector(".composer-left");
 
-  let stopButton = $("stopGenerationButton");
-  if (!stopButton && composerTools) {
-    stopButton = document.createElement("button");
-    stopButton.type = "button";
-    stopButton.id = "stopGenerationButton";
-    stopButton.className = "send-button stop-generation-button";
-    stopButton.title = "Остановить генерацию";
-    stopButton.setAttribute("aria-label", "Остановить генерацию");
-    stopButton.textContent = "■";
-    stopButton.hidden = true;
-    stopButton.addEventListener("click", () => {
-      if (activeChatController && !activeChatController.signal.aborted) {
-        stopButton.disabled = true;
-        stopButton.textContent = "…";
-        activeChatController.abort();
-      }
-    });
-    if (sendButton && sendButton.parentElement === composerTools) composerTools.insertBefore(stopButton, sendButton);
-    else composerTools.appendChild(stopButton);
-  }
-  if (stopButton) {
-    stopButton.disabled = false;
-    stopButton.textContent = "■";
-    stopButton.hidden = !isSending;
-  }
-  if (sendButton) sendButton.hidden = isSending;
-
   if (attachButton) {
     attachButton.innerHTML = '<span class="paperclip-icon" aria-hidden="true">📎</span>';
     attachButton.title = "Прикрепить файл";
@@ -2021,18 +1772,12 @@ function installComposerControls() {
 
   if (voiceButton && composerTools) {
     voiceButton.textContent = "🎙";
-    voiceButton.title = "Голосовой ввод";
-    voiceButton.setAttribute("aria-label", "Голосовой ввод");
+    voiceButton.title = "Начать диктовку";
+    voiceButton.setAttribute("aria-label", "Начать диктовку");
     voiceButton.classList.add("composer-mic-button");
     if (sendButton && voiceButton.parentElement !== composerTools) {
       composerTools.insertBefore(voiceButton, sendButton);
     }
-  }
-
-  // Микрофон и глубокое мышление остаются слева; стоп-кнопка занимает
-  // место рядом с отправкой справа, а не вставляется перед микрофоном.
-  if (sendButton && stopButton) {
-    sendButton.insertAdjacentElement("afterend", stopButton);
   }
 
   if (composerLeft) composerLeft.classList.add("composer-left-compact");
@@ -2061,10 +1806,6 @@ function getPageView() {
 }
 
 function renderPage(page) {
-  if (currentPage === "studio" && page !== "studio") {
-    saveStudioState();
-    flushStudioHistorySave();
-  }
   closeModal();
 
   if (currentPage === "voice" && page !== "voice") stopVoice();
@@ -2097,7 +1838,6 @@ function renderPage(page) {
 
   renderPageContent(page);
   translateUI();
-  renderAttachmentPreview();
   $("sidebar")?.classList.remove("open");
   updateScrollToBottomButton();
 }
@@ -2115,20 +1855,14 @@ function renderPageContent(page) {
 
     if (welcome) welcome.style.display = currentChatId ? "none" : "";
     if (messages) messages.style.display = "flex";
-    if (composer) {
-      composer.style.display = "";
-      composer.setAttribute("aria-hidden", "false");
-    }
+    if (composer) composer.style.display = "";
 
     return;
   }
 
   if (welcome) welcome.style.display = "none";
   if (messages) messages.style.display = "none";
-  if (composer) {
-    composer.style.display = "none";
-    composer.setAttribute("aria-hidden", "true");
-  }
+  if (composer) composer.style.display = "none";
 
   view.style.display = "block";
 
@@ -2311,157 +2045,90 @@ function installStudioNavigation() {
 function renderStudio() {
   const view = getPageView();
   if (!view) return;
-  const saved = readStudioState();
-  if (saved.files && typeof saved.files === "object") studioFiles = {
-    html: String(saved.files.html || ""), css: String(saved.files.css || ""), js: String(saved.files.js || "")
-  };
-  studioActiveTab = ["html", "css", "js"].includes(saved.activeTab) ? saved.activeTab : (studioActiveTab || "html");
-  studioActiveMode = saved.activeMode === "website" ? "website" : "image";
-  studioHistory = Array.isArray(saved.history) ? saved.history.slice(0, 30) : [];
-  studioCurrentVersionId = saved.currentVersionId || studioHistory[0]?.id || null;
-  const hasWebsite = Boolean(studioFiles.html || studioFiles.css || studioFiles.js);
 
   view.innerHTML = `
     <div class="page-content studio-page">
-      <div class="studio-heading"><div><h2>Студия дизайна</h2><p>Создавай изображения, макеты и полноценные сайты с помощью Pinsk AI.</p></div><span class="studio-mark">P</span></div>
-      <div class="studio-mode-tabs" role="tablist" aria-label="Инструменты студии">
-        <button type="button" class="studio-mode-tab ${studioActiveMode === "image" ? "active" : ""}" data-studio-mode="image">✧ Генерация изображений</button>
-        <button type="button" class="studio-mode-tab ${studioActiveMode === "website" ? "active" : ""}" data-studio-mode="website">⌘ Создание сайтов</button>
+      <div class="studio-heading">
+        <div>
+          <h2>Студия дизайна</h2>
+          <p>Создавай изображения, макеты и полноценные сайты с помощью Pinsk AI.</p>
+        </div>
+        <span class="studio-mark">P</span>
       </div>
-      <section class="studio-panel" id="studioImagePanel" ${studioActiveMode !== "image" ? "hidden" : ""}>
-        <div class="studio-panel-heading"><div><h3>Генератор изображений</h3><p>Логотипы, баннеры, обложки, иллюстрации и рекламные материалы.</p></div></div>
-        <form id="studioImageForm" class="studio-prompt-form"><label for="studioImagePrompt">Опиши, какое изображение нужно создать</label><textarea id="studioImagePrompt" maxlength="2048" rows="4" placeholder="Например: минималистичный логотип технологической компании в фиолетовых и чёрных оттенках..."></textarea><div class="studio-form-footer"><span>До 2048 символов</span><button class="primary-button" id="studioImageSubmit" type="submit">✦ Создать изображение</button></div></form>
-        <div id="studioImageStatus" class="studio-status" role="status" aria-live="polite"></div><div id="studioImageResult" class="studio-image-result"></div>
+
+      <div class="studio-mode-tabs" role="tablist" aria-label="Инструменты студии">
+        <button type="button" class="studio-mode-tab active" data-studio-mode="image">✧ Генерация изображений</button>
+        <button type="button" class="studio-mode-tab" data-studio-mode="website">⌘ Создание сайтов</button>
+      </div>
+
+      <section class="studio-panel" id="studioImagePanel">
+        <div class="studio-panel-heading">
+          <div><h3>Генератор изображений</h3><p>Логотипы, баннеры, обложки, иллюстрации и рекламные материалы.</p></div>
+        </div>
+        <form id="studioImageForm" class="studio-prompt-form">
+          <label for="studioImagePrompt">Опиши, какое изображение нужно создать</label>
+          <textarea id="studioImagePrompt" maxlength="2048" rows="4" placeholder="Например: минималистичный логотип технологической компании в фиолетовых и чёрных оттенках..."></textarea>
+          <div class="studio-form-footer"><span>До 2048 символов</span><button class="primary-button" id="studioImageSubmit" type="submit">✦ Создать изображение</button></div>
+        </form>
+        <div id="studioImageStatus" class="studio-status" role="status" aria-live="polite"></div>
+        <div id="studioImageResult" class="studio-image-result"></div>
       </section>
-      <section class="studio-panel" id="studioWebsitePanel" ${studioActiveMode !== "website" ? "" : ""} ${studioActiveMode !== "website" ? "hidden" : ""}>
-        <div class="studio-panel-heading"><div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div></div>
-        <form id="studioWebsiteForm" class="studio-prompt-form"><label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label><textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea><div class="studio-form-footer"><span>До 5000 символов</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div></form>
+
+      <section class="studio-panel" id="studioWebsitePanel" hidden>
+        <div class="studio-panel-heading">
+          <div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div>
+        </div>
+        <form id="studioWebsiteForm" class="studio-prompt-form">
+          <label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label>
+          <textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea>
+          <div class="studio-form-footer"><span>До 5000 символов</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div>
+        </form>
         <div id="studioWebsiteStatus" class="studio-status" role="status" aria-live="polite"></div>
-        <div class="studio-workspace" id="studioWorkspace" ${hasWebsite ? "" : "hidden"}>
-          <div class="studio-editor-column"><div class="studio-editor-top"><strong>Редактор кода</strong><div class="studio-file-tabs"><button type="button" data-studio-file="html">HTML</button><button type="button" data-studio-file="css">CSS</button><button type="button" data-studio-file="js">JS</button></div></div>
+
+        <div class="studio-workspace" id="studioWorkspace" hidden>
+          <div class="studio-editor-column">
+            <div class="studio-editor-top"><strong>Редактор кода</strong><div class="studio-file-tabs">
+              <button type="button" data-studio-file="html" class="active">HTML</button>
+              <button type="button" data-studio-file="css">CSS</button>
+              <button type="button" data-studio-file="js">JS</button>
+            </div></div>
             <textarea id="studioCodeEditor" class="studio-code-editor" spellcheck="false" aria-label="Редактор кода"></textarea>
-            <div class="studio-editor-actions"><button type="button" class="secondary-button" id="studioUpdatePreview">↻ Обновить просмотр</button><button type="button" class="secondary-button" id="studioDownloadCurrent">↓ Скачать файл</button></div><div class="studio-download-all"><button type="button" class="primary-button" id="studioDownloadAll">Скачать проект (HTML + CSS + JS)</button></div>
+            <div class="studio-editor-actions"><button type="button" class="secondary-button" id="studioUpdatePreview">↻ Обновить просмотр</button><button type="button" class="secondary-button" id="studioDownloadCurrent">↓ Скачать файл</button></div>
+            <div class="studio-download-all"><button type="button" class="primary-button" id="studioDownloadAll">Скачать проект (HTML + CSS + JS)</button></div>
           </div>
-          <div class="studio-preview-column"><div class="studio-preview-heading"><strong>Предпросмотр</strong><span>Изолированный режим</span></div><iframe id="studioPreview" title="Предпросмотр сайта" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe></div>
+          <div class="studio-preview-column">
+            <div class="studio-preview-heading"><strong>Предпросмотр</strong><span>Изолированный режим</span></div>
+            <iframe id="studioPreview" title="Предпросмотр сайта" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe>
+          </div>
         </div>
       </section>
-      <section class="studio-history-panel" id="studioHistoryPanel"><h3>История создания сайтов</h3><p>Здесь сохраняются созданные версии. Можно вернуться к любой из них.</p><div id="studioHistoryList"></div></section>
-    </div>`;
+    </div>
+  `;
 
-  if ($("studioWebsitePrompt")) $("studioWebsitePrompt").value = saved.websitePrompt || "";
-  if ($("studioImagePrompt")) $("studioImagePrompt").value = saved.imagePrompt || "";
-  if (studioWebsiteTask?.status === "running") {
-    const button = $("studioWebsiteSubmit");
-    if (button) { button.disabled = true; button.textContent = "Генерирую..."; }
-    if ($("studioWebsiteStatus")) {
-      const elapsed = Math.max(0, Math.floor((Date.now() - studioWebsiteTask.startedAt) / 1000));
-      $("studioWebsiteStatus").textContent = `Pinsk продолжает создавать сайт в фоне. Прошло ${elapsed} сек.`;
-    }
-  } else if (studioWebsiteTask?.status === "done" && $("studioWebsiteStatus")) {
-    $("studioWebsiteStatus").textContent = "Сайт готов. Проект сохранён в истории Студии.";
-  } else if (studioWebsiteTask?.status === "error" && $("studioWebsiteStatus")) {
-    $("studioWebsiteStatus").textContent = studioWebsiteTask.error || "Не удалось создать сайт.";
-  }
+  const imagePanel = $("studioImagePanel");
+  const websitePanel = $("studioWebsitePanel");
   const modeButtons = view.querySelectorAll("[data-studio-mode]");
+
   modeButtons.forEach(button => button.addEventListener("click", () => {
-    studioActiveMode = button.dataset.studioMode;
+    const mode = button.dataset.studioMode;
     modeButtons.forEach(item => item.classList.toggle("active", item === button));
-    $("studioImagePanel").hidden = studioActiveMode !== "image";
-    $("studioWebsitePanel").hidden = studioActiveMode !== "website";
-    saveStudioState();
+    imagePanel.hidden = mode !== "image";
+    websitePanel.hidden = mode !== "website";
   }));
+
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
-  ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => {
-    const promptInput = $(id);
-    promptInput?.addEventListener("input", saveStudioState);
-    // Enter запускает отправку, Shift+Enter оставляет возможность переноса строки.
-    promptInput?.addEventListener("keydown", event => {
-      if (
-        event.key !== "Enter" ||
-        event.shiftKey ||
-        event.isComposing ||
-        event.repeat
-      ) return;
 
-      // Enter отправляет запрос, Shift+Enter оставляет перенос строки.
-      event.preventDefault();
-      const form = promptInput.form;
-      if (!form) return;
-
-      const submitButton = form.querySelector('button[type="submit"]');
-      if (submitButton?.disabled) return;
-
-      if (typeof form.requestSubmit === "function") {
-        if (submitButton) form.requestSubmit(submitButton);
-        else form.requestSubmit();
-      } else if (submitButton) {
-        submitButton.click();
-      }
-    });
+  view.querySelectorAll("[data-studio-file]").forEach(button => {
+    button.addEventListener("click", () => setStudioEditorTab(button.dataset.studioFile));
   });
-  view.querySelectorAll("[data-studio-file]").forEach(button => button.addEventListener("click", () => setStudioEditorTab(button.dataset.studioFile)));
-  if ($("studioCodeEditor")) {
-    $("studioCodeEditor").value = studioFiles[studioActiveTab] || "";
-    view.querySelectorAll("[data-studio-file]").forEach(button => button.classList.toggle("active", button.dataset.studioFile === studioActiveTab));
-    $("studioCodeEditor").addEventListener("input", () => {
-      studioFiles[studioActiveTab] = $("studioCodeEditor").value;
-      persistEditedStudioVersion();
-    });
-  }
-  if (hasWebsite) updateStudioPreview();
+
+  $("studioCodeEditor")?.addEventListener("input", () => {
+    studioFiles[studioActiveTab] = $("studioCodeEditor").value;
+  });
   $("studioUpdatePreview")?.addEventListener("click", updateStudioPreview);
   $("studioDownloadCurrent")?.addEventListener("click", downloadStudioCurrentFile);
   $("studioDownloadAll")?.addEventListener("click", downloadStudioProject);
-  renderStudioHistory();
-  saveStudioState();
-  loadStudioHistoryFromServer();
-}
-
-async function loadStudioHistoryFromServer() {
-  try {
-    const data = await api("/api/design/history");
-    const remote = Array.isArray(data.projects) ? data.projects.map(item => ({
-      id: String(item.id),
-      title: String(item.title || "Сайт"),
-      prompt: String(item.prompt || ""),
-      files: { html: String(item.html || ""), css: String(item.css || ""), js: String(item.js || "") },
-      createdAt: Number(item.createdAt) || Date.now()
-    })) : [];
-
-    const merged = new Map();
-    [...remote, ...studioHistory].forEach(item => {
-      if (item?.id && item?.files?.html) merged.set(item.id, item);
-    });
-    studioHistory = Array.from(merged.values())
-      .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
-      .slice(0, 30);
-    if (!studioCurrentVersionId || !studioHistory.some(item => item.id === studioCurrentVersionId)) {
-      studioCurrentVersionId = studioHistory[0]?.id || null;
-    }
-    saveStudioState();
-    renderStudioHistory();
-  } catch (error) {
-    console.warn("История сайтов пока доступна из локального сохранения:", error.message);
-  }
-}
-
-function renderStudioHistory() {
-  const list = $("studioHistoryList");
-  if (!list) return;
-  list.innerHTML = "";
-  if (!studioHistory.length) {
-    const empty = document.createElement("p"); empty.className = "studio-history-empty"; empty.textContent = "Пока нет сохранённых версий сайтов."; list.appendChild(empty); return;
-  }
-  studioHistory.forEach(item => {
-    const row = document.createElement("div"); row.className = "studio-history-item";
-    const info = document.createElement("div");
-    const title = document.createElement("strong"); title.textContent = item.title || "Сайт";
-    const date = document.createElement("small"); date.textContent = new Date(item.createdAt || Date.now()).toLocaleString();
-    info.append(title, date);
-    const open = document.createElement("button"); open.type = "button"; open.className = "secondary-button"; open.textContent = "Открыть"; open.addEventListener("click", () => restoreStudioVersion(item.id));
-    row.append(info, open); list.appendChild(row);
-  });
 }
 
 async function generateStudioImage(event) {
@@ -2478,7 +2145,7 @@ async function generateStudioImage(event) {
 
   button.disabled = true;
   button.textContent = "Создаю...";
-  status.textContent = "Pinsk отправляет запрос на создание изображения...";
+  status.textContent = "Отправляю запрос и ищу свободную видеокарту...";
   result.innerHTML = "";
 
   const startedAt = Date.now();
@@ -2488,8 +2155,8 @@ async function generateStudioImage(event) {
     const minutes = Math.floor(seconds / 60);
     const remainder = String(seconds % 60).padStart(2, "0");
     status.textContent = minutes
-      ? `Pinsk создаёт изображение. Прошло ${minutes}:${remainder}.`
-      : `Pinsk создаёт изображение. Прошло ${seconds} сек.`;
+      ? `Изображение создаётся. Прошло ${minutes}:${remainder}. Скорость зависит от очереди AI Horde.`
+      : `Изображение создаётся. Прошло ${seconds} сек. Скорость зависит от очереди AI Horde.`;
   }, 1000);
 
   try {
@@ -2530,82 +2197,40 @@ async function generateStudioWebsite(event) {
   const status = $("studioWebsiteStatus");
   const button = $("studioWebsiteSubmit");
   if (!prompt) {
-    if (status) status.textContent = "Опиши сайт, который нужно создать.";
-    return;
-  }
-  if (studioWebsiteTask?.status === "running") {
-    toast("Pinsk уже создаёт сайт. Дождись завершения текущей генерации.");
+    status.textContent = "Опиши сайт, который нужно создать.";
     return;
   }
 
-  studioWebsiteTask = { id: makeId(), status: "running", prompt, startedAt: Date.now(), error: "" };
-  if (button) { button.disabled = true; button.textContent = "Генерирую..."; }
-  if (status) status.textContent = "Pinsk проектирует интерфейс и пишет код. Генерация продолжится, даже если ты перейдёшь в другой раздел.";
-  saveStudioState();
+  button.disabled = true;
+  button.textContent = "Генерирую...";
+  status.textContent = "Pinsk проектирует интерфейс и пишет код...";
 
   try {
-    const websiteFiles = [...selectedFiles];
-    const formData = new FormData();
-    formData.append("prompt", prompt);
-    formData.append("language", language);
-    websiteFiles.forEach(file => formData.append("files", file, file.name));
-
     const data = await api("/api/design/generate", {
       method: "POST",
-      body: formData
+      body: JSON.stringify({ prompt, language })
     });
 
-    const files = {
+    studioFiles = {
       html: String(data.html || ""),
       css: String(data.css || ""),
       js: String(data.js || "")
     };
-    if (!files.html) throw new Error("ИИ не вернул HTML-код. Попробуй уточнить запрос.");
+    if (!studioFiles.html) throw new Error("ИИ не вернул HTML-код. Попробуй уточнить запрос.");
 
-    // Сохраняем результат в глобальном состоянии независимо от открытой страницы.
-    studioFiles = files;
+    $("studioWorkspace").hidden = false;
     studioActiveTab = "html";
-    studioActiveMode = "website";
-    saveStudioVersion(prompt, files);
-    if (websiteFiles.length) clearSelectedFiles();
-    studioWebsiteTask.status = "done";
-    studioWebsiteTask.finishedAt = Date.now();
-    saveStudioState();
-
-    // Обновляем элементы только если пользователь всё ещё находится в Design Studio.
-    if (currentPage === "studio") {
-      const workspace = $("studioWorkspace");
-      const editor = $("studioCodeEditor");
-      if (workspace) workspace.hidden = false;
-      if (editor) editor.value = studioFiles.html;
-      document.querySelectorAll("[data-studio-file]").forEach(tab => {
-        tab.classList.toggle("active", tab.dataset.studioFile === "html");
-      });
-      updateStudioPreview();
-      if ($("studioWebsiteStatus")) {
-        $("studioWebsiteStatus").textContent = "Сайт создан. Проект сохранён в истории Студии. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
-      }
-      if ($("studioWebsiteSubmit")) {
-        $("studioWebsiteSubmit").disabled = false;
-        $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
-      }
-    } else {
-      toast("Сайт готов! Он сохранён в истории Студии дизайна.");
-    }
+    $("studioCodeEditor").value = studioFiles.html;
+    document.querySelectorAll("[data-studio-file]").forEach(tab => {
+      tab.classList.toggle("active", tab.dataset.studioFile === "html");
+    });
+    updateStudioPreview();
+    status.textContent = "Сайт создан. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
   } catch (error) {
-    studioWebsiteTask.status = "error";
-    studioWebsiteTask.error = error.message || "Не удалось создать сайт.";
-    saveStudioState();
-    if (currentPage === "studio" && $("studioWebsiteStatus")) {
-      $("studioWebsiteStatus").textContent = studioWebsiteTask.error;
-    } else {
-      toast(studioWebsiteTask.error);
-    }
+    status.textContent = error.message || "Не удалось создать сайт.";
   } finally {
-    if (currentPage === "studio" && $("studioWebsiteSubmit")) {
-      $("studioWebsiteSubmit").disabled = false;
-      $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
-    }
+    button.disabled = false;
+    button.textContent = "⌘ Сгенерировать сайт";
   }
 }
 
@@ -2618,7 +2243,6 @@ function setStudioEditorTab(file) {
   document.querySelectorAll("[data-studio-file]").forEach(button => {
     button.classList.toggle("active", button.dataset.studioFile === file);
   });
-  saveStudioState();
 }
 
 function buildStudioDocument() {
@@ -2652,8 +2276,15 @@ function buildStudioDocument() {
     document.addEventListener("click", event => {
       const control = event.target.closest("a, button, [role=button]");
       if (!control) return;
-      const label = normalize(control.innerText || control.getAttribute("aria-label") || control.title);
+
+      const label = normalize(
+        control.innerText ||
+        control.getAttribute("aria-label") ||
+        control.title
+      );
       const href = control.getAttribute("href") || "";
+
+      // Внутренние якоря сайта прокручивают к соответствующей секции.
       if (href.startsWith("#")) {
         const id = decodeURIComponent(href.slice(1));
         const target = document.getElementById(id);
@@ -2664,6 +2295,29 @@ function buildStudioDocument() {
           return;
         }
       }
+
+      // Не позволяем относительным URL открыть маршруты самого Pinsk
+      // внутри предпросмотра сгенерированного сайта.
+      const isRelativeRoute = href.startsWith("/") ||
+        (href && !/^(https?:|mailto:|tel:|javascript:)/i.test(href));
+
+      if (isRelativeRoute) {
+        const slug = href.split(/[?#]/)[0].split("/").filter(Boolean).pop()?.toLowerCase();
+        const target = slug
+          ? document.getElementById(slug) ||
+            Array.from(document.querySelectorAll("[data-page], [data-section]"))
+              .find(node => node.getAttribute("data-page") === slug ||
+                           node.getAttribute("data-section") === slug)
+          : null;
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        if (target) scrollToTarget(target);
+        else console.warn("Pinsk Studio: секция для ссылки не найдена:", href);
+        return;
+      }
+
+      // Кнопки просмотра меню.
       if (/смотреть меню|посмотреть меню|view menu|see menu/.test(label)) {
         const target = findMenuTarget();
         if (target) {
@@ -2691,7 +2345,6 @@ function updateStudioPreview() {
   if (editor) studioFiles[studioActiveTab] = editor.value;
   const frame = $("studioPreview");
   if (frame) frame.srcdoc = buildStudioDocument();
-  saveStudioState();
 }
 
 function downloadStudioFile(name, content, type) {
@@ -3511,15 +3164,6 @@ function speakAnswer(text) {
   });
 }
 
-function updateInlineVoiceButton(recording) {
-  const button = $("voiceButton");
-  if (!button) return;
-  button.classList.toggle("recording", recording);
-  button.textContent = recording ? "■" : "🎙";
-  button.title = recording ? "Остановить диктовку" : "Начать голосовой ввод";
-  button.setAttribute("aria-label", button.title);
-}
-
 function startInlineVoice() {
   const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SpeechRecognition) {
@@ -3527,61 +3171,52 @@ function startInlineVoice() {
     return;
   }
   if (!currentUser) return showAuth("login");
-  if (recognition || inlineVoiceActive) return;
+  if (recognition) return;
   try {
     const instance = new SpeechRecognition();
     recognition = instance;
-    inlineVoiceActive = true;
-    inlineVoiceFinalTranscript = "";
     instance.lang = language;
-    instance.continuous = true;
-    instance.interimResults = true;
-    updateInlineVoiceButton(true);
-
-    instance.onstart = () => updateInlineVoiceButton(true);
+    instance.continuous = false;
+    instance.interimResults = false;
+    instance.onstart = () => {
+      const button = $("voiceButton");
+      button?.classList.add("recording");
+      if (button) { button.textContent = "■"; button.title = "Остановить диктовку"; button.setAttribute("aria-label", "Остановить диктовку"); }
+    };
     instance.onresult = event => {
-      let interimTranscript = "";
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const transcript = event.results[i][0].transcript || "";
-        if (event.results[i].isFinal) inlineVoiceFinalTranscript += transcript;
-        else interimTranscript += transcript;
-      }
+      const spoken = Array.from(event.results || []).map(result => result[0]?.transcript || "").join("").trim();
       const prompt = $("prompt");
-      if (prompt) {
-        prompt.value = (inlineVoiceFinalTranscript + interimTranscript).trimStart();
+      if (prompt && spoken) {
+        prompt.value = [prompt.value.trim(), spoken].filter(Boolean).join(prompt.value.trim() ? " " : "");
         prompt.dispatchEvent(new Event("input", { bubbles: true }));
       }
     };
     instance.onerror = event => {
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        toast("Разреши доступ к микрофону в браузере.");
-      } else if (event.error !== "no-speech" && event.error !== "aborted") {
-        toast("Не удалось распознать речь.");
-      }
+      if (event.error === "not-allowed") toast("Разреши доступ к микрофону в браузере.");
+      else toast("Не удалось распознать речь.");
     };
     instance.onend = () => {
       if (recognition === instance) recognition = null;
-      inlineVoiceActive = false;
-      updateInlineVoiceButton(false);
+      const button = $("voiceButton");
+      button?.classList.remove("recording");
+      if (button) { button.textContent = "🎙"; button.title = "Начать диктовку"; button.setAttribute("aria-label", "Начать диктовку"); }
     };
     instance.start();
   } catch (error) {
     recognition = null;
-    inlineVoiceActive = false;
-    updateInlineVoiceButton(false);
     console.error("Inline voice:", error);
     toast("Не удалось запустить микрофон.");
   }
 }
 
 function stopInlineVoice() {
-  inlineVoiceActive = false;
+  if (!recognition) return;
   const instance = recognition;
-  if (instance) {
-    recognition = null;
-    try { instance.stop(); } catch (_) {}
-  }
-  updateInlineVoiceButton(false);
+  recognition = null;
+  try { instance.stop(); } catch (_) {}
+  const button = $("voiceButton");
+  button?.classList.remove("recording");
+  if (button) { button.textContent = "🎙"; button.title = "Начать диктовку"; button.setAttribute("aria-label", "Начать диктовку"); }
 }
 
 function startVoiceRecognition() {
@@ -3687,12 +3322,12 @@ function installVoiceButton() {
   button.type = "button";
   button.id = "voiceButton";
   button.className = "voice-inline-button";
-  button.title = "Голосовой режим";
-  button.setAttribute("aria-label", "Голосовой режим");
+  button.title = "Начать диктовку";
+  button.setAttribute("aria-label", "Начать диктовку");
   button.textContent = "🎙 Голосовой режим";
 
   button.addEventListener("click", () => {
-    if (inlineVoiceActive) stopInlineVoice();
+    if (recognition) stopInlineVoice();
     else startInlineVoice();
   });
 
@@ -3760,6 +3395,22 @@ function initEvents() {
       event.preventDefault();
       $("chatForm")?.requestSubmit();
     }
+  });
+
+  $("prompt")?.addEventListener("paste", event => {
+    const clipboardItems = Array.from(event.clipboardData?.items || []);
+    const images = clipboardItems
+      .filter(item => item.kind === "file" && item.type.startsWith("image/"))
+      .map(item => item.getAsFile())
+      .filter(Boolean);
+    if (!images.length) return;
+    event.preventDefault();
+    const files = images.map((file, index) => {
+      const extension = (file.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      return new File([file], `screenshot-${Date.now()}-${index + 1}.${extension}`, { type: file.type, lastModified: Date.now() });
+    });
+    addSelectedFiles(files);
+    toast(files.length === 1 ? "Скриншот прикреплён. Можешь добавить сообщение и отправить." : `Скриншотов добавлено: ${files.length}`);
   });
 
   $("newChat")?.addEventListener("click", newChat);
@@ -4601,39 +4252,6 @@ function installPinskUiFixes() {
       color: #fff;
     }
 
-    /* Общая панель вложений для вставленных скриншотов вне чата */
-    #pinskGlobalSelectedFiles {
-      position: fixed;
-      right: 22px;
-      bottom: 22px;
-      z-index: 10050;
-      display: none;
-      flex-wrap: wrap;
-      gap: 9px;
-      max-width: min(560px, calc(100vw - 32px));
-      max-height: 180px;
-      overflow: auto;
-      padding: 10px;
-      border: 1px solid #514875;
-      border-radius: 14px;
-      background: rgba(25, 23, 34, .97);
-      box-shadow: 0 12px 36px rgba(0,0,0,.35);
-    }
-    #pinskGlobalSelectedFiles::before {
-      content: "Прикреплённые скриншоты и файлы";
-      width: 100%;
-      color: #c9c0ef;
-      font-size: 12px;
-    }
-    @media (max-width: 700px) {
-      #pinskGlobalSelectedFiles {
-        right: 10px;
-        left: 10px;
-        bottom: 12px;
-        max-width: none;
-      }
-    }
-
     /* Предпросмотр вложений */
     #selectedFiles {
       display: none;
@@ -4967,9 +4585,8 @@ async function init() {
   installPinskUiFixes();
   installUITranslations();
 
-  // Создаём единственный экран Drag & Drop и глобальную вставку скриншотов.
+  // Создаём единственный экран Drag & Drop.
   installDragAndDrop();
-  installClipboardPaste();
   installStudioNavigation();
 
   initEvents();
