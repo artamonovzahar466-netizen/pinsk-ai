@@ -9,6 +9,9 @@
 
 
 
+
+
+
 "use strict";
 
 const express = require("express");
@@ -3795,7 +3798,7 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // GLM PROMPT — DESIGN STUDIO
+    // GROQ PROMPT — DESIGN STUDIO
     // ==========================================
 
     const websiteFiles = Array.isArray(req.files) ? req.files : [];
@@ -3803,7 +3806,7 @@ function parseStudioProject(raw) {
     if (imageFiles.length > 3) {
       if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
       return res.status(400).json({
-        error: "GLM-5.3 Flash может обработать не более 3 изображений за один запрос в текущей настройке. Удали лишние скриншоты и повтори."
+        error: "Модель обработки скриншотов может обработать не более 3 изображений за один запрос в текущей настройке. Удали лишние скриншоты и повтори."
       });
     }
 
@@ -3854,7 +3857,7 @@ function parseStudioProject(raw) {
       "Код должен работать автономно в sandbox iframe без сборки. Не используй document.write. Не помещай CSS или JavaScript внутрь HTML-раздела. Не используй Markdown-ссылки в коде. " +
       "Верни проект ровно в трёх разделах с отдельными заголовками: HTML:, CSS:, JavaScript:. HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. Код можно обрамить соответствующими Markdown code fence. Не добавляй пояснений. Обязательно выведи все три раздела и полностью закончи каждый из них.";
 
-    let answer = await askZaiForWebsite([
+    let answer = await askGroqForWebsite([
       {
         role: "system",
         content: systemPrompt
@@ -3883,7 +3886,7 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: GLM вернул неверный или неполный ответ. Повторная генерация."
+        "Design Studio: Groq вернул неверный или неполный ответ. Повторная генерация."
       );
 
       const retryInstruction =
@@ -3901,7 +3904,7 @@ function parseStudioProject(raw) {
           ]
         : retryInstruction + "\n\n" + websiteUserContent;
 
-      const retryAnswer = await askZaiForWebsite([
+      const retryAnswer = await askGroqForWebsite([
         {
           role: "system",
           content: studioSystemInstruction
@@ -3928,11 +3931,11 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: GLM не вернул полноценный HTML/CSS-проект."
+        "Design Studio: Groq не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "GLM не смог создать полноценный сайт. Попробуй повторить запрос."
+        "Groq не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -3988,7 +3991,7 @@ function parseStudioProject(raw) {
 
   } catch (error) {
     console.error(
-      "Design Studio Z.ai generation error:",
+      "Design Studio Groq generation error:",
       error.message
     );
 
@@ -4001,15 +4004,15 @@ function parseStudioProject(raw) {
       : 500;
 
     const generationReason = status === 503
-      ? (error.message && /ZAI_API_KEY/i.test(error.message)
+      ? (error.message && /GROQ_API_KEY/i.test(error.message)
           ? error.message
           : error.status === 429
             ? (error.retryAfterMs
-                ? "Z.ai временно ограничил генерацию из-за лимита запросов. Подожди " +
+                ? "Groq временно ограничил генерацию из-за лимита запросов. Подожди " +
                   Math.max(2, Math.ceil(error.retryAfterMs / 1000)) +
                   " сек. и повтори запрос."
-                : "Z.ai достиг лимита запросов. Подожди около минуты и повтори запрос.")
-            : "Z.ai временно недоступен (HTTP " +
+                : "Groq достиг лимита запросов. Подожди около минуты и повтори запрос.")
+            : "Groq временно недоступен (HTTP " +
               String(error.status || 503) +
               "). Попробуй ещё раз через минуту.")
       : (error.message || "Внутренняя ошибка сервера. Попробуй изменить описание.");
@@ -4082,62 +4085,60 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 
 // ==========================================
-// Z.AI GLM — DESIGN STUDIO WEBSITE GENERATION
+// GROQ — DESIGN STUDIO WEBSITE GENERATION
 // Ordinary chat and data/PDF analysis remain on Gemini.
-// Design Studio uses GLM-5.3 directly through the Z.ai API.
-// For image references, GLM-5.3-Flash is used because it supports vision.
+// Design Studio uses Groq free-tier models directly.
+// Text: GPT-OSS 120B. Image references: Qwen 3.8 27B.
 // ==========================================
 
-let zaiWebsiteQueue = Promise.resolve();
-let zaiWebsiteLastRequestAt = 0;
-const ZAI_WEBSITE_MIN_INTERVAL_MS = 1200;
-const ZAI_WEBSITE_MAX_OUTPUT_TOKENS = 32000;
-const ZAI_WEBSITE_MODEL = "glm-5.3";
-const ZAI_WEBSITE_VISION_MODEL = "glm-5.3-flash";
+let groqWebsiteQueue = Promise.resolve();
+let groqWebsiteLastRequestAt = 0;
+const GROQ_WEBSITE_MIN_INTERVAL_MS = 1200;
+const GROQ_WEBSITE_MAX_OUTPUT_TOKENS = 6500;
+const GROQ_WEBSITE_MODEL = "openai/gpt-oss-120b";
+const GROQ_WEBSITE_VISION_MODEL = "qwen/qwen3.8-27b";
 
-async function runZaiWebsiteRequest(makeRequest) {
+async function runGroqWebsiteRequest(makeRequest) {
   let release;
-  const previous = zaiWebsiteQueue;
-  zaiWebsiteQueue = new Promise(resolve => { release = resolve; });
+  const previous = groqWebsiteQueue;
+  groqWebsiteQueue = new Promise(resolve => { release = resolve; });
   await previous;
 
   try {
     const waitMs = Math.max(
       0,
-      ZAI_WEBSITE_MIN_INTERVAL_MS -
-        (Date.now() - zaiWebsiteLastRequestAt)
+      GROQ_WEBSITE_MIN_INTERVAL_MS -
+        (Date.now() - groqWebsiteLastRequestAt)
     );
     if (waitMs) await new Promise(resolve => setTimeout(resolve, waitMs));
-    zaiWebsiteLastRequestAt = Date.now();
+    groqWebsiteLastRequestAt = Date.now();
     return await makeRequest();
   } finally {
     release();
   }
 }
 
-async function askZaiForWebsite(messages) {
-  const apiKey = String(process.env.ZAI_API_KEY || "").trim();
+async function askGroqForWebsite(messages) {
+  const apiKey = String(process.env.GROQ_API_KEY || "").trim();
 
   if (!apiKey) {
     const error = new Error(
-      "Не задан ZAI_API_KEY в переменных окружения Render."
+      "Не задан GROQ_API_KEY в переменных окружения Render."
     );
     error.status = 503;
     throw error;
   }
 
-  // GLM-5.3 — текстовая модель. Для запросов со скриншотами используем
-  // мультимодальную GLM-5.3-Flash, сохраняя поддержку референсов.
   const hasImageReference = messages.some(message =>
     Array.isArray(message?.content) &&
     message.content.some(part => part?.type === "image_url" || part?.image_url)
   );
   const model = hasImageReference
-    ? ZAI_WEBSITE_VISION_MODEL
-    : ZAI_WEBSITE_MODEL;
+    ? GROQ_WEBSITE_VISION_MODEL
+    : GROQ_WEBSITE_MODEL;
 
-  const response = await runZaiWebsiteRequest(() =>
-    fetch("https://api.z.ai/api/paas/v4/chat/completions", {
+  const response = await runGroqWebsiteRequest(() =>
+    fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
       headers: {
         "Authorization": `Bearer ${apiKey}`,
@@ -4147,8 +4148,7 @@ async function askZaiForWebsite(messages) {
         model,
         messages,
         temperature: 0.35,
-        reasoning_effort: "high",
-        max_tokens: ZAI_WEBSITE_MAX_OUTPUT_TOKENS
+        max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS
       }),
       signal: AbortSignal.timeout(180000)
     })
@@ -4157,42 +4157,37 @@ async function askZaiForWebsite(messages) {
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
-    const apiError = data?.error || {};
-    const providerCode = String(apiError.code || data?.code || "");
     const providerMessage =
-      apiError.message ||
+      data?.error?.message ||
       data?.message ||
-      `Z.ai API вернул HTTP ${response.status}`;
+      `Groq API вернул HTTP ${response.status}`;
+    const retryAfterHeader = Number(response.headers.get("retry-after"));
 
-    // Z.ai может сообщать об отсутствии средств кодом 1113 при HTTP 400.
-    const normalizedStatus =
-      (response.status === 400 && providerCode === "1113")
-        ? 402
-        : response.status;
-
-    console.error("Z.ai website API error:", {
+    console.error("Groq website API error:", {
       status: response.status,
-      code: providerCode || null,
-      message: providerMessage
+      code: data?.error?.code || null,
+      message: providerMessage,
+      retryAfter: retryAfterHeader || null
     });
 
     const error = new Error(
-      normalizedStatus === 402
-        ? "На балансе Z.ai недостаточно средств или API-пакета для генерации сайта. Проверь баланс и доступ к GLM-5.3."
-        : normalizedStatus === 401
-          ? "Z.ai отклонил API-ключ. Проверь ZAI_API_KEY в Render."
-          : normalizedStatus === 429
-            ? "Z.ai временно ограничил количество запросов. Подожди немного и повтори генерацию."
-            : providerMessage
+      response.status === 401
+        ? "Groq отклонил API-ключ. Проверь GROQ_API_KEY в Render."
+        : response.status === 429
+          ? "Бесплатная квота Groq временно исчерпана. Подожди сброса лимита и повтори генерацию."
+          : providerMessage
     );
-    error.status = normalizedStatus;
+    error.status = response.status;
+    if (retryAfterHeader > 0) {
+      error.retryAfterMs = retryAfterHeader * 1000;
+    }
     throw error;
   }
 
   const choice = data?.choices?.[0] || {};
   const answer = choice?.message?.content;
 
-  console.log("Design Studio Z.ai response:", {
+  console.log("Design Studio Groq response:", {
     model: data?.model || model,
     finishReason: choice.finish_reason || null,
     promptTokens: data?.usage?.prompt_tokens ?? null,
@@ -4202,7 +4197,7 @@ async function askZaiForWebsite(messages) {
 
   if (choice.finish_reason === "length") {
     console.warn(
-      "Design Studio: GLM достиг установленного максимума выходных токенов."
+      "Design Studio: Groq достиг лимита выходных токенов; ответ может быть неполным."
     );
   }
 
@@ -4221,7 +4216,7 @@ async function askZaiForWebsite(messages) {
   }
 
   const emptyError = new Error(
-    "Z.ai завершил запрос, но GLM не вернул код сайта. Попробуй повторить запрос."
+    "Groq завершил запрос, но не вернул код сайта. Попробуй повторить запрос."
   );
   emptyError.status = 502;
   throw emptyError;
