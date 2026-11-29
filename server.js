@@ -29,6 +29,32 @@ dotenv.config();
 const app = express();
 
 const PORT = process.env.PORT || 3000;
+
+// ==========================================
+// FRONTEND — serve only the public application files
+// Do not expose the project root with express.static(), because it contains
+// server-side code and secrets-related modules.
+// ==========================================
+app.get("/", (req, res) => {
+  res.sendFile(path.join(__dirname, "index.html"));
+});
+
+app.get("/index.html", (req, res) => {
+  res.sendFile(path.join(__dirname, "index.html"));
+});
+
+app.get("/app.js", (req, res) => {
+  res.type("application/javascript").sendFile(path.join(__dirname, "app.js"));
+});
+
+app.get("/style.css", (req, res) => {
+  res.type("text/css").sendFile(path.join(__dirname, "style.css"));
+});
+
+// The favicon is optional; do not turn a missing icon into a server error.
+app.get("/favicon.png", (req, res) => {
+  res.sendStatus(204);
+});
 // Pinsk uses the free-tier Gemini Flash-Lite model for chat and visual input.
 // This explicit selection prevents an old Render variable from silently
 // switching the application back to Gemini 3.8 or the deprecated 2.5 model.
