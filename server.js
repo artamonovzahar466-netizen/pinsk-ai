@@ -4173,7 +4173,7 @@ async function askGroqForWebsite(messages) {
           temperature: attempt === 0 ? 0.35 : 0.2,
           max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
           response_format: { type: "text" },
-          reasoning_effort: "low",
+          reasoning_effort: "high",
           include_reasoning: false
         }),
         signal: AbortSignal.timeout(120000)
