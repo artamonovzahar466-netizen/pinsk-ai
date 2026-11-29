@@ -1,5 +1,14 @@
 
 
+
+
+
+
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -2092,7 +2101,7 @@ function limitsFor(user) {
 }
 
 // Website generation: FREE gets 10 successful sites for the lifetime of the
-// account. PRO/OWNER have no total count limit. All plans are spaced by 60s
+// account. PRO/OWNER have no total count limit. All plans are spaced by 180s
 // between generation starts to reduce Gemini overload and duplicate requests.
 async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
@@ -2112,7 +2121,7 @@ async function reserveWebsiteGeneration(user) {
         generation_in_progress = TRUE
     WHERE user_id = $1
       AND (generation_in_progress = FALSE OR last_started_at < $2 - 300000)
-      AND (last_started_at = 0 OR last_started_at <= $2 - 60000)
+      AND (last_started_at = 0 OR last_started_at <= $2 - 180000)
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
     RETURNING generated_count
   `, [userId, now, unlimited]);
@@ -2138,7 +2147,7 @@ async function reserveWebsiteGeneration(user) {
     return { allowed: false, reason: "busy", generated };
   }
 
-  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 60000 - now) / 1000));
+  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 180000 - now) / 1000));
   return { allowed: false, reason: "cooldown", generated, retryAfter };
 }
 
