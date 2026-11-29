@@ -1,5 +1,12 @@
 
 
+
+
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -27,82 +34,56 @@ dotenv.config();
 const app = express();
 
 const PORT = process.env.PORT || 3000;
-// Primary model: Gemini 3.8 Flash. If Google returns a temporary overload
-// or rate-limit response, retry the same request with Gemini 3.6 Flash
-// using the same API key before the key manager marks that key as failed.
-const MODEL = "gemini-3.8-flash";
-const VISION_MODEL = "gemini-3.8-flash";
-const GEMINI_FALLBACK_MODEL = "gemini-3.6-flash";
+// Pinsk uses the free-tier Gemini Flash-Lite model for chat and visual input.
+// This explicit selection prevents an old Render variable from silently
+// switching the application back to Gemini 3.8 or the deprecated 2.5 model.
+const MODEL = "gemini-3.5-flash-lite";
+const VISION_MODEL = "gemini-3.5-flash-lite";
+// Qwen Coder is used only by Design Studio. Gemini remains the model for chat.
+const QWEN_API_KEY = process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY || "";
+const QWEN_BASE_URL = String(process.env.QWEN_BASE_URL || "").trim().replace(/\/+$/, "");
+const QWEN_MODEL = process.env.QWEN_MODEL || "qwen3-coder-flash";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CLOUDFLARE_ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "2b8f981543ffb8d68aace4fa3a205747";
 const OWNER_EMAIL = "artamonovzahar466@gmail.com".toLowerCase();
 const LIMITED_OWNER_EMAIL = "artomov.sergeij@gmail.com".toLowerCase();
 
-// Try the selected Gemini model first.
-// If it is overloaded, retry briefly and then use the fallback model
-// with the SAME API key. Do not pause a key because one model is overloaded.
-async function requestGeminiWithFallback(apiKey, primaryModel, payload, signal) {
-  const models = [...new Set([primaryModel, GEMINI_FALLBACK_MODEL])];
-  const retryableStatuses = [429, 500, 502, 503, 504, 529];
-
-  let lastError = null;
-
-  for (const model of models) {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const response = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
-          signal
-        }
-      );
-
-      const data = await response.json().catch(() => ({}));
-
-      if (response.ok) {
-        return { data, model };
-      }
-
-      const error = new Error(
-        data?.error?.message || `Gemini API вернул HTTP ${response.status}`
-      );
-
-      error.status = response.status;
-      error.code = data?.error?.status || data?.error?.code || null;
-      lastError = error;
-
-      if (!retryableStatuses.includes(response.status)) {
-        throw error;
-      }
-
-      if (attempt === 0) {
-        const delay = 500;
-
-        console.warn(
-          `Gemini ${model}: HTTP ${response.status}. ` +
-          `Повтор через ${delay} мс.`
-        );
-
-        await new Promise(resolve => setTimeout(resolve, delay));
-        continue;
-      }
-
-      break;
-    }
-
-    if (model !== models[models.length - 1]) {
-      console.warn(
-        `Gemini ${model} перегружен. ` +
-        `Переключаюсь на резервную модель ${GEMINI_FALLBACK_MODEL}.`
-      );
-    }
-  }
-
-  throw lastError || new Error("Не удалось выполнить запрос к Gemini.");
+// Gemini key rotation already retries with other keys. Avoid stacking a second
+// exponential retry loop here, which could add many seconds to one chat request.
+async function fetchGeminiWithRetry(url, options) {
+  return fetch(url, options);
 }
+const AI_LANGUAGE_NAMES = {
+  "ru-RU": "русском языке",
+  "kk-KZ": "казахском языке",
+  "en-GB": "английском языке",
+  "fr-FR": "французском языке",
+  "es-ES": "испанском языке",
+  "it-IT": "итальянском языке",
+  "az-AZ": "азербайджанском языке",
+  "zh-CN": "упрощённом китайском языке"
+};
+
+if (!process.env.DATABASE_URL) {
+  throw new Error("DATABASE_URL не задан. Проверь настройки Render.");
+}
+
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL,
+  ssl: process.env.DATABASE_URL.includes("localhost")
+    ? false
+    : { rejectUnauthorized: false },
+  max: 10,
+  idleTimeoutMillis: 30000,
+  connectionTimeoutMillis: 15000
+});
+
+pool.on("error", error => {
+  console.error("PostgreSQL pool error:", error.message);
+});
+
+
 
 // ==========================================
 // EMAIL SENDING — GMAIL API
@@ -388,6 +369,17 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS design_projects (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      prompt TEXT NOT NULL,
+      html TEXT NOT NULL,
+      css TEXT NOT NULL,
+      js TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_sessions_user
       ON sessions(user_id);
 
@@ -408,6 +400,9 @@ async function initializeDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_password_resets_expiry
       ON password_resets(expires_at);
+
+    CREATE INDEX IF NOT EXISTS idx_design_projects_user_created
+      ON design_projects(user_id, created_at DESC);
   `);
 
   await pool.query(`
@@ -2687,24 +2682,41 @@ async function askAI(messages) {
   return executeWithKeyRotation(
     pool,
     async (apiKey, { signal }) => {
-      const { data, model: usedModel } = await requestGeminiWithFallback(
-        apiKey,
-        requestModel,
+      const response = await fetchGeminiWithRetry(
+        `https://generativelanguage.googleapis.com/v1beta/models/${requestModel}:generateContent?key=${encodeURIComponent(apiKey)}`,
         {
-          ...(systemText
-            ? {
-                systemInstruction: {
-                  parts: [{ text: systemText }]
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json"
+          },
+          body: JSON.stringify({
+            ...(systemText
+              ? {
+                  systemInstruction: {
+                    parts: [{ text: systemText }]
+                  }
                 }
-              }
-            : {}),
-          contents,
-          generationConfig: {
-            maxOutputTokens
-          }
-        },
-        signal
+              : {}),
+            contents,
+            generationConfig: {
+              maxOutputTokens
+            }
+          }),
+          signal
+        }
       );
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        const error = new Error(
+          data?.error?.message ||
+          `Gemini API вернул HTTP ${response.status}`
+        );
+
+        error.status = response.status;
+        throw error;
+      }
 
       const candidate = data.candidates?.[0];
 
@@ -2718,7 +2730,7 @@ async function askAI(messages) {
         console.warn(
           "Design Studio Gemini diagnostics:",
           JSON.stringify({
-            model: usedModel,
+            model: requestModel,
             maxOutputTokens,
             finishReason: candidate?.finishReason || null,
             promptFeedback: data?.promptFeedback || null,
@@ -3226,32 +3238,44 @@ async function translateImagePrompt(prompt, language = "ru-RU") {
     answer = await executeWithKeyRotation(
       pool,
       async (apiKey, { signal }) => {
-        const { data } = await requestGeminiWithFallback(
-          apiKey,
-          MODEL,
+        const response = await fetchGeminiWithRetry(
+          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
           {
-            systemInstruction: {
-              parts: [{
-                text:
-                  "Translate the user's image description into concise, accurate English for an image model. " +
-                  "Preserve all requested objects, composition, style, colors and details. " +
-                  "If the prompt asks for visible words, signs, labels, captions or lettering, " +
-                  "preserve the exact requested wording and keep it in the user's selected language (" +
-                  (AI_LANGUAGE_NAMES[language] || "русском языке") + "). Never translate visible text into English. " +
-                  "Do not invent extra text. Return only the English visual prompt, with exact visible text clearly quoted."
-              }]
-            },
-            contents: [{
-              role: "user",
-              parts: [{ text: source }]
-            }],
-            generationConfig: {
-              temperature: 0.1,
-              maxOutputTokens: 512
-            }
-          },
-          signal
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              systemInstruction: {
+                parts: [{
+                  text:
+                    "Translate the user's image description into concise, accurate English for an image model. " +
+                    "Preserve all requested objects, composition, style, colors and details. " +
+                    "If the prompt asks for visible words, signs, labels, captions or lettering, " +
+                    "preserve the exact requested wording and keep it in the user's selected language (" +
+                    (AI_LANGUAGE_NAMES[language] || "русском языке") + "). Never translate visible text into English. " +
+                    "Do not invent extra text. Return only the English visual prompt, with exact visible text clearly quoted."
+                }]
+              },
+              contents: [{
+                role: "user",
+                parts: [{ text: source }]
+              }],
+              generationConfig: {
+                temperature: 0.1,
+                maxOutputTokens: 512
+              }
+            }),
+            signal
+          }
         );
+
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const error = new Error(
+            data?.error?.message || `Gemini API вернул HTTP ${response.status}`
+          );
+          error.status = response.status;
+          throw error;
+        }
 
         const translated = (data.candidates?.[0]?.content?.parts || [])
           .filter(part => typeof part.text === "string")
@@ -3559,6 +3583,70 @@ app.post("/api/design/generate", auth, async (req, res) => {
 
 
 // ==========================================
+// QWEN CODER — DESIGN STUDIO ONLY
+// ==========================================
+
+async function askQwenCoder(messages) {
+  if (!QWEN_API_KEY) {
+    const error = new Error(
+      "Qwen Coder не подключён: добавь QWEN_API_KEY в переменные Render."
+    );
+    error.status = 503;
+    throw error;
+  }
+
+  if (!QWEN_BASE_URL) {
+    const error = new Error(
+      "Qwen Coder не настроен: добавь QWEN_BASE_URL из своего региона Model Studio в Render."
+    );
+    error.status = 503;
+    throw error;
+  }
+
+  const endpoint = `${QWEN_BASE_URL}/chat/completions`;
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${QWEN_API_KEY}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model: QWEN_MODEL,
+      messages,
+      max_tokens: 16384,
+      temperature: 0.65
+    }),
+    signal: AbortSignal.timeout(180000)
+  });
+
+  const data = await response.json().catch(() => ({}));
+
+  if (!response.ok) {
+    const error = new Error(
+      data?.error?.message || data?.message ||
+      `Qwen API вернул HTTP ${response.status}`
+    );
+    error.status = response.status;
+    error.code = data?.error?.code || data?.code || null;
+    throw error;
+  }
+
+  const content = data?.choices?.[0]?.message?.content;
+  const answer = Array.isArray(content)
+    ? content.map(part => typeof part === "string" ? part : (part?.text || "")).join("\n").trim()
+    : String(content || "").trim();
+
+  if (!answer) {
+    const error = new Error("Qwen Coder вернул пустой ответ.");
+    error.status = 502;
+    throw error;
+  }
+
+  return answer;
+}
+
+
+// ==========================================
 // PARSE DESIGN STUDIO RESPONSE
 // ==========================================
 
@@ -3761,7 +3849,7 @@ function parseStudioProject(raw) {
 }
 
     // ==========================================
-    // GEMINI PROMPT
+    // QWEN CODER PROMPT
     // ==========================================
 
     const systemPrompt =
@@ -3781,7 +3869,7 @@ function parseStudioProject(raw) {
       "Заполни все три поля: html, css и js. " +
       "Если интерактивность не нужна, верни пустую строку js, но обязательно создай полный CSS.";
 
-    let answer = await askAI([
+    let answer = await askQwenCoder([
       {
         role: "system",
         content: systemPrompt
@@ -3848,10 +3936,10 @@ function parseStudioProject(raw) {
 
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: неверный или неполный ответ Gemini. Повторная генерация."
+        "Design Studio: Qwen вернул неверный или неполный ответ. Повторная генерация."
       );
 
-      const retryAnswer = await askAI([
+      const retryAnswer = await askQwenCoder([
         {
           role: "system",
           content: studioSystemInstruction
@@ -3875,11 +3963,11 @@ function parseStudioProject(raw) {
       !generated.css.trim()
     ) {
       console.error(
-        "Design Studio: Gemini не вернул полноценный HTML/CSS-проект."
+        "Design Studio: Qwen Coder не вернул полноценный HTML/CSS-проект."
       );
 
       throw new Error(
-        "Gemini не смог создать полноценный сайт. Попробуй повторить запрос."
+        "Qwen Coder не смог создать полноценный сайт. Попробуй повторить запрос."
       );
     }
 
@@ -3949,11 +4037,71 @@ function parseStudioProject(raw) {
 
     return res.status(status).json({
       error: status === 503
-        ? "Gemini временно перегружен (HTTP " +
+        ? "Qwen Coder временно недоступен (HTTP " +
           String(error.status || 503) +
           "). Попробуй ещё раз через минуту."
         : error.message || "Не удалось создать сайт. Попробуй изменить описание."
     });
+  }
+});
+
+
+// ==========================================
+// DESIGN STUDIO — SAVED PROJECT HISTORY
+// ==========================================
+
+app.get("/api/design/history", auth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, title, prompt, html, css, js, created_at AS "createdAt"
+       FROM design_projects
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 30`,
+      [req.user.id]
+    );
+
+    return res.json({ success: true, projects: result.rows });
+  } catch (error) {
+    console.error("Design Studio history load error:", error.message);
+    return res.status(500).json({ error: "Не удалось загрузить историю сайтов." });
+  }
+});
+
+app.post("/api/design/history", auth, async (req, res) => {
+  try {
+    const id = String(req.body?.id || "").trim();
+    const title = String(req.body?.title || "Новый сайт").trim().slice(0, 120);
+    const prompt = String(req.body?.prompt || "").trim().slice(0, 5000);
+    const files = req.body?.files || {};
+    const html = String(files.html || "");
+    const css = String(files.css || "");
+    const js = String(files.js || "");
+
+    if (!id || id.length > 100 || !html || html.length > 120000 || css.length > 120000 || js.length > 120000) {
+      return res.status(400).json({ error: "Некорректные данные проекта." });
+    }
+
+    const createdAt = Number(req.body?.createdAt) || Date.now();
+
+    await pool.query(
+      `INSERT INTO design_projects (id, user_id, title, prompt, html, css, js, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+       ON CONFLICT (id) DO UPDATE SET
+         title = EXCLUDED.title,
+         prompt = EXCLUDED.prompt,
+         html = EXCLUDED.html,
+         css = EXCLUDED.css,
+         js = EXCLUDED.js,
+         created_at = EXCLUDED.created_at
+       WHERE design_projects.user_id = EXCLUDED.user_id`,
+      [id, req.user.id, title || "Новый сайт", prompt, html, css, js, createdAt]
+    );
+
+    return res.json({ success: true, id });
+  } catch (error) {
+    console.error("Design Studio history save error:", error.message);
+    return res.status(500).json({ error: "Не удалось сохранить сайт в историю." });
   }
 });
 
