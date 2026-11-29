@@ -3597,7 +3597,7 @@ function parseStudioProject(raw) {
   }
 
   function looksLikeHtml(value) {
-    return /<(?:!doctype\s+html|html|head|body|header|nav|main|section|article|aside|div|span|footer|h[1-6]|form|button|p|ul|ol|li|img|a|table|svg)\b/i.test(
+    return /<(?:!doctype\s+html|html|head|body|header|nav|main|section|article|aside|div|span|footer|h[1-6]|form|button|input|textarea|select|p|ul|ol|li|table|thead|tbody|tr|td|th|img|picture|svg|a)\b/i.test(
       String(value || "")
     );
   }
@@ -3675,16 +3675,14 @@ function parseStudioProject(raw) {
   }
 
   // 3. Извлекаем HTML, CSS и JS из прямого HTML-ответа.
-  // Модель может вернуть body-фрагмент, начинающийся с любого HTML-элемента.
-  // Не ограничиваем распознавание только div/main/section.
   const htmlMatch = source.match(
-    /<!doctype\s+html|<(?:html|head|body|header|nav|main|section|article|aside|footer|div|span|h[1-6]|p|form|button|ul|ol|li|a|img|table|svg)\b/i
+    /<!doctype\s+html|<html\b|<body\b|<header\b|<nav\b|<main\b|<section\b|<article\b|<aside\b|<div\b|<span\b|<h[1-6]\b|<form\b|<button\b|<img\b|<svg\b/i
   );
-  // Если модель выдала секции HTML/CSS/JavaScript, сначала разбираем их
-  // ниже по маркерам. Иначе этот fallback обрежет ответ на первом HTML-теге
-  // и потеряет CSS и JavaScript, расположенные после HTML.
-  const hasSectionMarkers = /(?:^|\n)\s*(?:HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)\s*:?\s*(?:\n|$)/i.test(source);
 
+  const hasSectionMarkers =
+    /(?:^|\n)\s*(?:HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)\s*:?\s*(?:\n|$)/i.test(source);
+
+  // Не перехватываем HTML раньше, чем будут разобраны отдельные секции CSS/JS.
   if (htmlMatch && !hasSectionMarkers) {
     let html = source.slice(htmlMatch.index).trim();
 
@@ -3828,20 +3826,16 @@ function parseStudioProject(raw) {
       : userParts;
 
     const systemPrompt =
-      "Ты — senior frontend-разработчик и UI/UX-дизайнер Pinsk AI. " +
+      "Ты — ведущий frontend-разработчик, арт-директор и senior UI/UX-дизайнер. " +
       designLanguageInstruction + " " +
-      "Создавай законченные, адаптивные, визуально качественные сайты. " +
-      "Не используй JSON и не пытайся экранировать HTML внутри JSON. Верни проект ровно в трёх разделах: HTML:, затем полный HTML-код; CSS:, затем полный CSS-код; JavaScript:, затем JS-код. " +
-      "Каждый раздел начинай с отдельной строки с названием. Код можно обрамить соответствующим Markdown code fence. Не добавляй пояснений до, между или после разделов. " +
-      "HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. " +
-      "Не используй внешние библиотеки, CDN, внешние шрифты и сетевые запросы. " +
-      "Все изображения подключай только через безопасные публичные URL или CSS-градиенты; не выдумывай локальные файлы. " +
-      "Код должен работать автономно в sandbox iframe. Добавляй доступность, адаптивность и интерактивность. " +
-      "Не помещай CSS или JavaScript внутрь HTML-раздела. " +
-      "Не используй Markdown-ссылки в коде. " +
-      "Не заменяй символы CSS обратными слешами. " +
-      "Обязательно выведи все три раздела: HTML, CSS и JavaScript. " +
-      "Если интерактивность не нужна, в разделе JavaScript укажи пустой код, но обязательно создай полный CSS.";
+      "Создавай не шаблонную заготовку, а законченный коммерческий сайт уровня сильной студии веб-дизайна. " +
+      "Сначала продумай визуальную концепцию под конкретную тематику и бренд: композицию, цветовую систему, типографику, сетку, визуальную иерархию и пользовательский сценарий. " +
+      "Дизайн должен быть выразительным и цельным: эффектный первый экран, крупные заголовки, качественные отступы, контрастные CTA, продуманные карточки, секции, состояния hover/focus и аккуратные детали. Не используй один и тот же шаблон для всех тематик. " +
+      "ОБЯЗАТЕЛЬНО: используй реальные тематические фотографии, когда они уместны. Добавь несколько изображений в hero, карточки или галерею; используй прямые HTTPS URL изображений в img src или CSS background-image. Не заменяй фотографии текстом, эмодзи, пустыми прямоугольниками или градиентами. Градиент допустим только как декоративный слой поверх/под фотографией. Используй осмысленные alt, object-fit: cover и подходящее кадрирование. Не придумывай локальные пути вроде images/photo.jpg, если файлов нет. " +
+      "Разрешено загружать изображения по внешним HTTPS URL в браузере; при этом не используй внешние JS-библиотеки, CDN-скрипты, API-запросы или сборщики. Не добавляй выдуманные функции и фиктивные ссылки. " +
+      "HTML должен содержать полноценную семантическую структуру. CSS — законченный дизайн всей страницы, адаптивность для мобильных, планшетов и широких экранов, состояния кнопок и доступные focus-стили. JavaScript — только реально нужная интерактивность: меню, фильтры, модальные окна, корзина или формы по смыслу задания; все обработчики должны работать и безопасно проверять наличие элементов. " +
+      "Код должен работать автономно в sandbox iframe без сборки. Не используй document.write. Не помещай CSS или JavaScript внутрь HTML-раздела. Не используй Markdown-ссылки в коде. " +
+      "Верни проект ровно в трёх разделах с отдельными заголовками: HTML:, CSS:, JavaScript:. HTML — содержимое body без тегов style и script; CSS — полный CSS; JavaScript — код без тегов script. Код можно обрамить соответствующими Markdown code fence. Не добавляй пояснений. Обязательно выведи все три раздела и полностью закончи каждый из них.";
 
     let answer = await askGroqForWebsite([
       {
@@ -3861,25 +3855,40 @@ function parseStudioProject(raw) {
     // RETRY IF RESPONSE FORMAT IS INVALID
     // ==========================================
 
+    const studioSystemInstruction =
+      "Ты — арт-директор и senior frontend-разработчик. " +
+      designLanguageInstruction + " " +
+      "Создай полноценный, визуально дорогой и уникальный сайт, соответствующий теме и бренду, а не простой текстовый макет. " +
+      "Продумай композицию, выразительный hero-блок, типографику, палитру, сетку, отступы, карточки, CTA и адаптивную мобильную версию. Не используй один шаблон для разных сайтов. " +
+      "Используй настоящие тематические фотографии по прямым HTTPS URL в img src или CSS background-image. Нужны реальные изображения в главном экране и подходящих секциях; не подменяй их текстом, эмодзи, пустыми блоками или градиентами. Градиент — только декоративное дополнение к фотографии. Не указывай локальные пути к отсутствующим файлам. Внешние изображения разрешены, внешние JS-библиотеки и API-запросы запрещены. " +
+      "Сделай семантический HTML, полный качественный CSS с адаптивностью, hover/focus состояниями и работающий JavaScript для интерактивности по смыслу задания. Все кнопки и формы должны иметь понятное действие. Код должен работать в sandbox iframe без сборки. " +
+      "Верни ровно три раздела: HTML:, CSS:, JavaScript:. HTML — содержимое body без style/script; CSS — полный CSS; JavaScript — код без script-тегов. Не используй JSON и не добавляй пояснений.";
+
     if (!generated || !generated.html.trim() || !generated.css.trim()) {
       console.warn(
-        "Design Studio: ответ Groq не распознан как HTML/CSS. Выполняю одну компактную попытку исправления формата."
+        "Design Studio: Groq вернул неверный или неполный ответ. Повторная генерация."
       );
 
-      const compactRetryMessages = [
+      const retryAnswer = await askGroqForWebsite([
         {
           role: "system",
-          content: "Ты senior frontend-разработчик. Верни готовый проект сайта строго в разделах HTML:, CSS:, JavaScript:. В каждом разделе должен быть полный код. HTML — валидная разметка body; CSS — полный адаптивный CSS; JavaScript — рабочий JS или пустой блок. Никаких пояснений и JSON. Не обрезай код."
+          content: studioSystemInstruction
         },
         {
           role: "user",
-          content: typeof websiteUserContent === "string"
-            ? websiteUserContent
-            : websiteUserContent
+          content:
+            "Создай полноценный готовый сайт по заданию. " +
+            "Не объясняй, как его сделать. НЕ используй JSON. " +
+            "Верни ровно три раздела: HTML:, CSS:, JavaScript:. " +
+            "Обязательно создай полный HTML и полный CSS.\n\n" +
+            (typeof websiteUserContent === "string"
+              ? websiteUserContent
+              : websiteUserContent.map(part => part.type === "text"
+                ? { type: "text", text: part.text }
+                : part).filter(Boolean))
         }
-      ];
+      ]);
 
-      const retryAnswer = await askGroqForWebsite(compactRetryMessages);
       generated = parseStudioProject(retryAnswer);
     }
 
@@ -3908,7 +3917,7 @@ function parseStudioProject(raw) {
 
     // Проверяем, что это действительно HTML, а не обычный текст.
     const hasHtmlStructure =
-      /<(?:!doctype\s+html|html|head|body|header|nav|main|section|article|aside|footer|div|span|h[1-6]|p|form|button|ul|ol|li|a|img|table|svg)\b/i.test(html);
+      /<(?:!doctype\s+html|html|body|header|main|section|div|article|aside|span|h[1-6]|form|button|img|svg)\b/i.test(html);
 
     if (!html || !hasHtmlStructure) {
       throw new Error(
@@ -4071,8 +4080,8 @@ function groqRetryDelayMs(response, errorData) {
   }
 
   const message = String(errorData?.error?.message || "");
-  const match = message.match(/(?:retry\s+after|try\s+again\s+in)\s+(\d+(?:\.\d+)?)\s*s/i);
-  if (match) return Math.max(1000, Math.min(Number(match[1]) * 1000, 300000));
+  const match = message.match(/retry\s+after\s+(\d+(?:\.\d+)?)\s*s/i);
+  if (match) return Math.max(1000, Math.min(Number(match[1]) * 1000, 90000));
   return null;
 }
 
@@ -4084,29 +4093,40 @@ async function askGroqForWebsite(messages) {
     throw error;
   }
 
-  // GPT-OSS 120B через Groq. Повторные запросы после 429 отправляют
-  // исходный prompt без дополнительных инструкций, чтобы не раздувать TPM.
-  let formatRetryUsed = false;
-  let rateLimitRetries = 0;
-  let lastError = null;
+  // GPT-OSS 120B: обычный текстовый ответ без вывода reasoning.
+  // Существующий Groq API key и весь остальной маршрут остаются без изменений.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const retryMessages = attempt === 0
+      ? messages
+      : messages.map((message, index) => {
+          if (index !== messages.length - 1 || message.role !== "user") {
+            return message;
+          }
 
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const retryMessages = formatRetryUsed
-      ? messages.map((message, index) => {
-          if (index !== messages.length - 1 || message.role !== "user") return message;
           const retryInstruction =
             "ВАЖНО: выведи обычный текстовый ответ, не JSON. " +
             "Используй только заголовки HTML:, CSS:, JavaScript:. " +
             "Не добавляй рассуждения и пояснения. Полностью закончи каждый раздел.";
+
           if (typeof message.content === "string") {
-            return { ...message, content: message.content + "\n\n" + retryInstruction };
+            return {
+              ...message,
+              content: message.content + "\n\n" + retryInstruction
+            };
           }
+
           if (Array.isArray(message.content)) {
-            return { ...message, content: [...message.content, { type: "text", text: retryInstruction }] };
+            return {
+              ...message,
+              content: [
+                ...message.content,
+                { type: "text", text: retryInstruction }
+              ]
+            };
           }
+
           return message;
-        })
-      : messages;
+        });
 
     const response = await runGroqWebsiteRequest(() =>
       fetch("https://api.groq.com/openai/v1/chat/completions", {
@@ -4118,7 +4138,7 @@ async function askGroqForWebsite(messages) {
         body: JSON.stringify({
           model: "openai/gpt-oss-120b",
           messages: retryMessages,
-          temperature: formatRetryUsed ? 0.2 : 0.35,
+          temperature: attempt === 0 ? 0.35 : 0.2,
           max_completion_tokens: GROQ_WEBSITE_MAX_OUTPUT_TOKENS,
           response_format: { type: "text" },
           reasoning_effort: "medium",
@@ -4130,13 +4150,19 @@ async function askGroqForWebsite(messages) {
 
     const data = await response.json().catch(() => ({}));
     if (response.ok) {
-      const message = data?.choices?.[0]?.message || {};
-      const answer = message.content;
-      if (typeof answer === "string" && answer.trim()) return answer.trim();
-      if (Array.isArray(answer)) {
-        const combined = answer.map(part => typeof part === "string" ? part : (part?.text || "")).join("\n").trim();
-        if (combined) return combined;
+      const answer = data?.choices?.[0]?.message?.content;
+      if (typeof answer === "string" && answer.trim()) {
+        return answer.trim();
       }
+      if (Array.isArray(answer)) {
+        const textAnswer = answer
+          .filter(part => part && (part.type === "text" || typeof part.text === "string"))
+          .map(part => String(part.text || ""))
+          .join("\n")
+          .trim();
+        if (textAnswer) return textAnswer;
+      }
+
       const emptyError = new Error(
         "Groq завершил запрос, но не вернул код сайта. Попробуй повторить запрос."
       );
@@ -4147,66 +4173,46 @@ async function askGroqForWebsite(messages) {
     const apiError = data?.error || {};
     const code = String(apiError.code || "");
     const failedGeneration = String(apiError.failed_generation || "");
-    const providerMessage = String(apiError.message || `Groq API вернул HTTP ${response.status}`);
     console.error("Groq website API error:", {
       attempt: attempt + 1,
       status: response.status,
       code,
       failed_generation: failedGeneration.slice(0, 1200),
-      message: providerMessage
+      message: apiError.message || `Groq API вернул HTTP ${response.status}`
     });
 
-    if (response.status === 429) {
-      const retryDelay = groqRetryDelayMs(response, data);
-      const requestedMatch = providerMessage.match(/Requested\s+(\d+)/i);
-      const limitMatch = providerMessage.match(/Limit\s+(\d+)/i);
-      const requestedTokens = requestedMatch ? Number(requestedMatch[1]) : null;
-      const tokenLimit = limitMatch ? Number(limitMatch[1]) : null;
-
-      // Если один запрос сам по себе больше лимита TPM, ожидание не поможет.
-      if (requestedTokens !== null && tokenLimit !== null && requestedTokens > tokenLimit) {
-        lastError = new Error(
-          `Один запрос Design Studio требует ${requestedTokens} токенов, а лимит Groq — ${tokenLimit} TPM. Нужно уменьшить объём запроса или повысить лимит Groq.`
-        );
-        lastError.status = 429;
-        break;
-      }
-
-      if (retryDelay !== null && rateLimitRetries < 2) {
-        rateLimitRetries++;
-        const waitMs = retryDelay + 1500; // небольшой запас сверх времени, указанного Groq
-        console.warn(`Groq TPM rate limit: retry ${rateLimitRetries}/2 after ${waitMs}ms.`);
-        await new Promise(resolve => setTimeout(resolve, waitMs));
-        continue; // повторяем тот же исходный prompt, без наращивания токенов
-      }
-
-      lastError = new Error(
-        retryDelay === null
-          ? "Groq ограничил частоту или объём токенов. Время автоматического повтора не указано; попробуй позже."
-          : "Groq продолжает ограничивать запрос после повторных попыток. Подожди немного и повтори генерацию."
-      );
-      lastError.status = 429;
-      lastError.retryAfterMs = retryDelay;
-      break;
-    }
-
-    const canRetryFormat = !formatRetryUsed && response.status === 400 &&
+    const canRetryFormat = attempt === 0 && response.status === 400 &&
       (code === "json_validate_failed" || Boolean(failedGeneration));
-    if (canRetryFormat) {
-      formatRetryUsed = true;
+
+    // Retry a temporary 429 only when Groq supplies a short retry interval.
+    // Do not blindly retry daily/token quota exhaustion.
+    const rateLimitDelay = response.status === 429
+      ? groqRetryDelayMs(response, data)
+      : null;
+    const canRetryRateLimit = attempt === 0 && rateLimitDelay !== null;
+
+    if (canRetryFormat) continue;
+    if (canRetryRateLimit) {
+      console.warn(`Groq rate limit: waiting ${rateLimitDelay}ms before one retry.`);
+      await new Promise(resolve => setTimeout(resolve, rateLimitDelay));
       continue;
     }
 
-    lastError = new Error(
-      code === "json_validate_failed"
-        ? "Groq не смог завершить генерацию кода в допустимом формате. Попробуй сократить описание сайта или повторить запрос."
-        : providerMessage
+    const message = apiError.message || `Groq API вернул HTTP ${response.status}`;
+    const error = new Error(
+      response.status === 429
+        ? (rateLimitDelay === null
+            ? "Groq достиг лимита запросов или токенов. Автоматический повтор не выполнен, чтобы не расходовать лимит дальше. Проверь лимиты Groq и повтори позже."
+            : "Groq временно ограничил запрос. Повтори генерацию позже.")
+        : code === "json_validate_failed"
+          ? "Groq не смог завершить генерацию кода в допустимом формате даже после повторной попытки. Попробуй сократить описание сайта или повторить запрос."
+          : message
     );
-    lastError.status = response.status === 400 ? 502 : response.status;
-    break;
+    error.status = response.status === 400 ? 502 : response.status;
+    error.retryAfterMs = rateLimitDelay;
+    throw error;
   }
 
-  if (lastError) throw lastError;
   const retryError = new Error("Groq не смог завершить генерацию сайта. Попробуй ещё раз.");
   retryError.status = 502;
   throw retryError;
@@ -4451,4 +4457,3 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
-
