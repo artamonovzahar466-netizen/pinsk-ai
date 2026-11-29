@@ -8,6 +8,34 @@
 
 const $ = id => document.getElementById(id);
 
+// Надёжная отправка запросов в Студии дизайна по Enter.
+// Обработчик делегированный и работает даже после повторной отрисовки раздела.
+if (!window.__pinskStudioEnterHandlerInstalled) {
+  window.__pinskStudioEnterHandlerInstalled = true;
+  document.addEventListener("keydown", event => {
+    const target = event.target;
+    if (
+      event.key !== "Enter" ||
+      event.shiftKey ||
+      event.isComposing ||
+      event.repeat ||
+      !target ||
+      !["studioWebsitePrompt", "studioImagePrompt"].includes(target.id)
+    ) {
+      return;
+    }
+
+    const form = target.closest("form");
+    const submitButton = form?.querySelector('button[type="submit"]');
+    if (!form || !submitButton) return;
+
+    // Enter отправляет форму; Shift+Enter оставляет обычный перенос строки.
+    event.preventDefault();
+    if (submitButton.disabled) return;
+    submitButton.click();
+  }, true);
+}
+
 const OWNER_EMAIL = "artamonovzahar466@gmail.com";
 const LIMITED_OWNER_EMAIL = "artomov.sergeij@gmail.com";
 
@@ -2302,32 +2330,7 @@ function renderStudio() {
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
   ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => {
-    const promptInput = $(id);
-    promptInput?.addEventListener("input", saveStudioState);
-    // Enter запускает отправку, Shift+Enter оставляет возможность переноса строки.
-    promptInput?.addEventListener("keydown", event => {
-      if (
-        event.key !== "Enter" ||
-        event.shiftKey ||
-        event.isComposing ||
-        event.repeat
-      ) return;
-
-      // Enter отправляет запрос, Shift+Enter оставляет перенос строки.
-      event.preventDefault();
-      const form = promptInput.form;
-      if (!form) return;
-
-      const submitButton = form.querySelector('button[type="submit"]');
-      if (submitButton?.disabled) return;
-
-      if (typeof form.requestSubmit === "function") {
-        if (submitButton) form.requestSubmit(submitButton);
-        else form.requestSubmit();
-      } else if (submitButton) {
-        submitButton.click();
-      }
-    });
+    $(id)?.addEventListener("input", saveStudioState);
   });
   view.querySelectorAll("[data-studio-file]").forEach(button => button.addEventListener("click", () => setStudioEditorTab(button.dataset.studioFile)));
   if ($("studioCodeEditor")) {
