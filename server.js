@@ -1,13 +1,5 @@
 
 
-
-
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -3691,8 +3683,12 @@ function parseStudioProject(raw) {
     /<!doctype\s+html|<html\b|<body\b|<header\b|<nav\b|<main\b|<section\b|<article\b|<aside\b|<div\b|<span\b|<h[1-6]\b|<form\b|<button\b|<img\b|<svg\b/i
   );
 
-  const hasSectionMarkers =
-    /(?:^|\n)\s*(?:HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)\s*:?\s*(?:\n|$)/i.test(source);
+  // Поддерживаем обычные заголовки, Markdown-заголовки и **HTML:**.
+  // Groq иногда оформляет названия секций не так, как просит prompt.
+  const sectionLabelPattern =
+    /(?:^|\n)\s*(?:#{1,6}\s*)?(?:\*{1,2}\s*)?(HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)(?:\s*\([^\n)]*\))?\s*:?[ \t]*(?:\*{1,2})?\s*:?[ \t]*(?:\n|$)/i;
+
+  const hasSectionMarkers = sectionLabelPattern.test(source);
 
   // Не перехватываем HTML раньше, чем будут разобраны отдельные секции CSS/JS.
   if (htmlMatch && !hasSectionMarkers) {
@@ -3734,7 +3730,7 @@ function parseStudioProject(raw) {
 
   // 4. Поддерживаем отдельные разделы HTML, CSS и JavaScript.
   const markerRegex =
-    /(?:^|\n)\s*(HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)\s*:?\s*(?:\n|$)/gi;
+    /(?:^|\n)[ \t]*(?:#{1,6}\s*)?(?:\*{1,2}\s*)?(HTML|index\.html|CSS|style\.css|JavaScript|JS|script\.js)(?:\s*\([^\n)]*\))?\s*:?[ \t]*(?:\*{1,2})?\s*:?[ \t]*(?:\n|$)/gi;
 
   const markers = [];
   let markerMatch;
@@ -3908,6 +3904,13 @@ function parseStudioProject(raw) {
       ]);
 
       generated = parseStudioProject(retryAnswer);
+      console.log("Design Studio: повторный ответ разобран", {
+        parsed: Boolean(generated),
+        htmlLength: generated?.html?.length || 0,
+        cssLength: generated?.css?.length || 0,
+        jsLength: generated?.js?.length || 0,
+        responseLength: retryAnswer.length
+      });
     }
 
     if (
