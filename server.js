@@ -36,7 +36,6 @@ const PORT = process.env.PORT || 3000;
 // switching the application back to Gemini 3.8 or the deprecated 2.5 model.
 const MODEL = "gemini-3.5-flash-lite";
 const VISION_MODEL = "gemini-3.5-flash-lite";
-const GROQ_ANALYSIS_MODEL = "qwen/qwen3.8-27b";
 const IMAGE_MODEL = "@cf/black-forest-labs/flux-1-schnell";
 const CLOUDFLARE_ACCOUNT_ID =
   process.env.CLOUDFLARE_ACCOUNT_ID || "2b8f981543ffb8d68aace4fa3a205747";
@@ -4038,38 +4037,16 @@ app.post("/api/design/history", auth, async (req, res) => {
 
 // ==========================================
 // GROQ — DATA ANALYSIS ONLY
+// Chat and Design Studio continue to use Gemini.
 // ==========================================
 
-async function askGroqAnalysis(messages) {
-  const apiKey = String(process.env.GROQ_API_KEY || "").trim();
+async function askGroqForAnalysis(systemText, userContent) {
+  const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
-    throw new Error("Не задан GROQ_API_KEY в переменных окружения Render.");
+    const error = new Error("Не задан GROQ_API_KEY в переменных окружения Render.");
+    error.status = 503;
+    throw error;
   }
-
-  const groqMessages = (Array.isArray(messages) ? messages : [])
-    .filter(message => message && ["system", "user", "assistant"].includes(message.role))
-    .map(message => {
-      if (typeof message.content === "string") {
-        return { role: message.role, content: message.content };
-      }
-
-      if (Array.isArray(message.content)) {
-        const content = message.content.flatMap(item => {
-          if (item?.type === "text") {
-            return [{ type: "text", text: String(item.text || "") }];
-          }
-          if (item?.type === "image_url" && item.image_url?.url) {
-            return [{ type: "image_url", image_url: { url: item.image_url.url } }];
-          }
-          // PDFs are supplied to this function as extracted text. Raw PDF
-          // file_data is Gemini-specific and is intentionally not forwarded.
-          return [];
-        });
-        return { role: message.role, content };
-      }
-
-      return { role: message.role, content: String(message.content || "") };
-    });
 
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -4078,30 +4055,30 @@ async function askGroqAnalysis(messages) {
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
-      model: GROQ_ANALYSIS_MODEL,
-      messages: groqMessages,
+      model: "qwen/qwen3.8-27b",
+      messages: [
+        { role: "system", content: systemText },
+        { role: "user", content: userContent }
+      ],
       temperature: 0.2,
-      max_completion_tokens: 2048,
-      stream: false
+      max_tokens: 4096
     })
   });
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(
-      data?.error?.message || `Groq API вернул HTTP ${response.status}`
-    );
+    const message = data?.error?.message || `Groq API вернул HTTP ${response.status}`;
+    const error = new Error(message);
     error.status = response.status;
     throw error;
   }
 
-  const answer = String(data?.choices?.[0]?.message?.content || "").trim();
-  if (!answer) {
+  const answer = data?.choices?.[0]?.message?.content;
+  if (typeof answer !== "string" || !answer.trim()) {
     throw new Error("Groq не вернул текстовый результат анализа.");
   }
-  return answer;
+  return answer.trim();
 }
-
 
 // ==========================================
 // DATA ANALYSIS
@@ -4125,10 +4102,10 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
         ];
       } else if (path.extname(file.originalname).toLowerCase() === ".pdf") {
         try { content = await extractFileText(file); } catch (pdfError) { console.warn("PDF text extraction fallback:", pdfError.message); }
-        userContent = [
-          { type: "text", text: question + "\n\nФАЙЛ: " + safeFileName(file.originalname) + (content ? "\n\nИзвлечённый текст:\n" + content : "\n\nЭто может быть скан. Изучи страницы PDF напрямую, распознай текст, таблицы и структуру документа.") },
-          { type: "file_data", file_data: { url: `data:application/pdf;base64,${file.buffer.toString("base64")}` } }
-        ];
+        if (!content.trim()) {
+          return res.status(422).json({ error: "Не удалось извлечь текст из PDF. Если это скан без текстового слоя, сохрани страницы как изображения и загрузи их отдельно." });
+        }
+        userContent = question + "\n\nФАЙЛ PDF: " + safeFileName(file.originalname) + "\n\nИзвлечённый текст:\n" + content;
       } else {
         content = await extractFileText(file);
         if (!content.trim()) {
@@ -4148,40 +4125,36 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
       return res.status(413).json({ error: "Извлечённый текст слишком большой для анализа (лимит 100 000 символов)." });
     }
 
-    const analysisMessages = [
-      {
-        role: "system",
-        content:
-          "Ты аналитик данных Pinsk. Анализируй прикреплённые документы, PDF, таблицы, текст и изображения. " +
-          "Для таблиц проверяй заголовки, типы данных, суммы и закономерности. " +
-          "Для сканов и изображений внимательно читай доступный текст и описывай ограничения распознавания. " +
-          "Находи ошибки, тенденции, сравнения и делай выводы. Не выдумывай отсутствующие значения. " +
-          "Если часть файла не удалось прочитать, прямо укажи это. Для найденных ошибок указывай строку, значение, причину и исправление, если оно достоверно известно."
-      },
-      { role: "user", content: userContent }
-    ];
+    const analysisSystemPrompt =
+      "Ты аналитик данных Pinsk. Анализируй документы PDF, таблицы, текст и изображения. " +
+      "Для таблиц проверяй заголовки, типы данных, суммы и закономерности. " +
+      "Для изображений внимательно читай доступный текст и описывай ограничения распознавания. " +
+      "Находи ошибки, тенденции, сравнения и делай выводы. Не выдумывай отсутствующие значения. " +
+      "Если часть файла не удалось прочитать, прямо укажи это.";
 
-    // Groq handles text, spreadsheets and images. For scanned PDFs where
-    // local extraction found no text, preserve Gemini's native PDF reading.
-    const isScannedPdf = file &&
-      path.extname(file.originalname).toLowerCase() === ".pdf" &&
-      !content.trim();
-    const answer = isScannedPdf
-      ? await askAI(analysisMessages)
-      : await askGroqAnalysis(analysisMessages);
+    // Groq Free has a limited tokens-per-minute budget; keep large extracted
+    // documents within a practical request size and disclose truncation.
+    let groqUserContent = userContent;
+    if (typeof groqUserContent === "string" && groqUserContent.length > 24000) {
+      groqUserContent = groqUserContent.slice(0, 24000) +
+        "\n\n[ТЕКСТ СОКРАЩЁН: для одного запроса Groq передана первая часть документа.]";
+    }
+
+    const answer = await askGroqForAnalysis(analysisSystemPrompt, groqUserContent);
 
     res.json({ success: true, answer, file: file ? safeFileName(file.originalname) : null });
   } catch (error) {
     console.error("Data analysis error:", error.stack || error.message);
     const status = error instanceof multer.MulterError
       ? 400
-      : ([429, 529].includes(error.status) ? 503
-        : ([413].includes(error.status) ? 413 : 500));
+      : ([429, 529].includes(error.status) ? 503 : 500);
     res.status(status).json({
       error: error instanceof multer.MulterError
         ? "Ошибка загрузки файла: " + error.message
         : status === 503
-          ? "Groq временно ограничил запросы или перегружен (HTTP 429/529). Попробуй позже."
+          ? (error.message && /GROQ_API_KEY/i.test(error.message)
+              ? error.message
+              : "Groq временно ограничил запрос (лимит или перегрузка). Попробуй позже.")
           : "Не удалось выполнить анализ файла: " + (error.message || "внутренняя ошибка сервера")
     });
   }
@@ -4314,3 +4287,5 @@ async function shutdown(signal) {
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 process.on("SIGINT", () => shutdown("SIGINT"));
+Вернуться к прежнему виду
+Ctrl+Shift+F
