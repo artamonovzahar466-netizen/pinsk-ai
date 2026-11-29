@@ -1,5 +1,13 @@
 
 
+
+
+
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -3590,10 +3598,13 @@ function parseStudioProject(raw) {
     .trim();
 
   function cleanCode(value) {
+    // Сначала trim(): модель часто начинает секцию с перевода строки,
+    // из-за которого старый regex не удалял открывающий ```html/```css.
     return String(value || "")
       .replace(/\r\n/g, "\n")
-      .replace(/^```(?:html|css|javascript|js)?\s*/i, "")
-      .replace(/\s*```\s*$/i, "")
+      .trim()
+      .replace(/^```(?:html|css|javascript|js)?[ \t]*\n?/i, "")
+      .replace(/\n?```[ \t]*$/i, "")
       .trim();
   }
 
@@ -3870,6 +3881,21 @@ function parseStudioProject(raw) {
         "Design Studio: Groq вернул неверный или неполный ответ. Повторная генерация."
       );
 
+      const retryInstruction =
+        "Создай полноценный готовый сайт по заданию. " +
+        "Не объясняй, как его сделать. НЕ используй JSON. " +
+        "Верни ровно три раздела: HTML:, CSS:, JavaScript:. " +
+        "Обязательно закончи HTML и CSS. Не обрезай код и не добавляй пояснений.";
+
+      // Сохраняем изображения и вложенные текстовые части при повторном запросе.
+      // Раньше массив content склеивался со строкой и превращался в [object Object].
+      const retryUserContent = Array.isArray(websiteUserContent)
+        ? [
+            ...websiteUserContent,
+            { type: "text", text: retryInstruction }
+          ]
+        : retryInstruction + "\n\n" + websiteUserContent;
+
       const retryAnswer = await askGroqForWebsite([
         {
           role: "system",
@@ -3877,16 +3903,7 @@ function parseStudioProject(raw) {
         },
         {
           role: "user",
-          content:
-            "Создай полноценный готовый сайт по заданию. " +
-            "Не объясняй, как его сделать. НЕ используй JSON. " +
-            "Верни ровно три раздела: HTML:, CSS:, JavaScript:. " +
-            "Обязательно создай полный HTML и полный CSS.\n\n" +
-            (typeof websiteUserContent === "string"
-              ? websiteUserContent
-              : websiteUserContent.map(part => part.type === "text"
-                ? { type: "text", text: part.text }
-                : part).filter(Boolean))
+          content: retryUserContent
         }
       ]);
 
@@ -4162,7 +4179,18 @@ async function askGroqForWebsite(messages) {
 
     const data = await response.json().catch(() => ({}));
     if (response.ok) {
-      const answer = data?.choices?.[0]?.message?.content;
+      const choice = data?.choices?.[0] || {};
+      const answer = choice?.message?.content;
+      console.log("Design Studio Groq response:", {
+        attempt: attempt + 1,
+        finishReason: choice.finish_reason || null,
+        promptTokens: data?.usage?.prompt_tokens ?? null,
+        completionTokens: data?.usage?.completion_tokens ?? null,
+        answerLength: typeof answer === "string" ? answer.length : null
+      });
+      if (choice.finish_reason === "length") {
+        console.warn("Design Studio: Groq остановил генерацию по лимиту выходных токенов.");
+      }
       if (typeof answer === "string" && answer.trim()) {
         return answer.trim();
       }
