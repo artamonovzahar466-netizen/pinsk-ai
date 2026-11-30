@@ -1,3 +1,5 @@
+
+
 "use strict";
 
 const express = require("express");
@@ -2182,11 +2184,18 @@ async function reserveWebsiteGeneration(user) {
 
   const reserved = await pool.query(`
     UPDATE design_usage
-    SET last_started_at = $2,
+    SET last_started_at = $2::BIGINT,
         generation_in_progress = TRUE
     WHERE user_id = $1
-      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300000)
-      AND ($3::BOOLEAN = TRUE OR last_started_at = 0 OR last_started_at <= $2 - 300000)
+      AND (
+        generation_in_progress = FALSE
+        OR last_started_at < ($2::BIGINT - 300000::BIGINT)
+      )
+      AND (
+        $3::BOOLEAN = TRUE
+        OR last_started_at = 0::BIGINT
+        OR last_started_at <= ($2::BIGINT - 300000::BIGINT)
+      )
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
     RETURNING generated_count
   `, [userId, now, unlimited]);
@@ -4198,7 +4207,9 @@ function parseStudioProject(raw) {
   } catch (error) {
     console.error(
       "Design Studio Gemini generation error:",
-      error.message
+      error.message,
+      error.code ? `PostgreSQL code: ${error.code}` : "",
+      error.stack || ""
     );
 
     if (messageReserved) {
