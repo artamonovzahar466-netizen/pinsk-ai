@@ -4249,6 +4249,71 @@ function parseStudioProject(raw) {
 
 
 // ==========================================
+// DESIGN STUDIO — AI WEBSITE REFINEMENT
+// Updates the existing project instead of generating a new one.
+// ==========================================
+app.post("/api/design/refine", auth, async (req, res) => {
+  let messageReserved = false;
+  try {
+    const prompt = String(req.body?.prompt || "").trim();
+    const html = String(req.body?.html || "");
+    const css = String(req.body?.css || "");
+    const js = String(req.body?.js || "");
+    const language = String(req.body?.language || "ru-RU");
+
+    if (!prompt) return res.status(400).json({ error: "Напиши, что нужно изменить на сайте." });
+    if (prompt.length > 2000) return res.status(400).json({ error: "Команда не должна превышать 2000 символов." });
+    if (!html.trim() || !css.trim()) return res.status(400).json({ error: "Сначала создай сайт." });
+    if (html.length > 120000 || css.length > 120000 || js.length > 80000) {
+      return res.status(413).json({ error: "Код проекта слишком большой для одной доработки." });
+    }
+
+    const limits = limitsFor(req.user);
+    if (limits.messages !== Infinity) {
+      messageReserved = await reserveMessage(req.user.id);
+      if (!messageReserved) return res.status(429).json({ error: "Дневной лимит сообщений исчерпан.", code: "DAILY_LIMIT_REACHED" });
+    }
+
+    const languageName = AI_LANGUAGE_NAMES[language] || "русском языке";
+    const systemPrompt =
+      "Ты — senior frontend-разработчик Pinsk AI. Тебе передан УЖЕ СУЩЕСТВУЮЩИЙ сайт. " +
+      "Выполни только запрошенные изменения, сохрани текущую структуру, стиль, контент и работающие функции, если пользователь явно не просит их изменить. " +
+      "Не создавай сайт заново и не сокращай существующий код. Верни ПОЛНЫЕ обновлённые версии всех трёх файлов: HTML:, CSS:, JavaScript:. " +
+      "HTML — содержимое body без style/script; CSS — полный CSS; JavaScript — полный JS без script-тегов. " +
+      "Не используй заглушки, комментарии вместо кода или фразы 'остальной код без изменений'. " +
+      `Весь новый видимый текст интерфейса пиши на ${languageName}. ` +
+      "Код должен работать автономно в sandbox iframe. Не добавляй внешние библиотеки, CDN-скрипты и API-запросы. Не добавляй пояснений вне трёх разделов.";
+
+    const userContent =
+      "ЗАДАНИЕ ПОЛЬЗОВАТЕЛЯ:\n" + prompt +
+      "\n\nТЕКУЩИЙ HTML:\n" + html +
+      "\n\nТЕКУЩИЙ CSS:\n" + css +
+      "\n\nТЕКУЩИЙ JAVASCRIPT:\n" + (js || "// JavaScript пока отсутствует");
+
+    const answer = await askGeminiForWebsite([
+      { role: "system", content: systemPrompt },
+      { role: "user", content: userContent }
+    ], AbortSignal.timeout(300000));
+
+    const updated = parseStudioProject(answer);
+    if (!updated || !updated.html.trim() || !updated.css.trim()) {
+      throw new Error("Gemini вернул неполный проект. Повтори команду, уточнив желаемые изменения.");
+    }
+    if (!/<(?:!doctype\s+html|html|body|header|main|section|div|article|aside|span|h[1-6]|form|button|img|svg)\b/i.test(updated.html)) {
+      throw new Error("Gemini вернул некорректную HTML-разметку.");
+    }
+
+    return res.json({ success: true, html: updated.html, css: updated.css, js: updated.js });
+  } catch (error) {
+    if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
+    console.error("Design Studio AI refinement error:", error.message);
+    const status = [413, 429, 502, 503, 504].includes(Number(error.status)) ? Number(error.status) : 500;
+    return res.status(status).json({ error: error.message || "Не удалось доработать сайт." });
+  }
+});
+
+
+// ==========================================
 // DESIGN STUDIO — SAVED PROJECT HISTORY
 // ==========================================
 
