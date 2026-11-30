@@ -444,10 +444,12 @@ async function initializeDatabase() {
       ON design_projects(user_id, created_at DESC);
   `);
 
-  // Migrate every legacy millisecond timestamp used by Date.now() to BIGINT.
-  // CREATE TABLE IF NOT EXISTS does not alter columns in an existing database.
-  // Older Pinsk databases may still have these columns as INTEGER, which cannot
-  // store JavaScript millisecond timestamps (13 digits).
+  // PERMANENT TIMESTAMP OVERFLOW FIX.
+  // JavaScript Date.now() returns 13-digit milliseconds. PostgreSQL INTEGER
+  // cannot store that value; BIGINT can. Do not convert these values to seconds:
+  // the application compares session/code/cooldown timestamps in milliseconds.
+  // This migration runs on every startup and also covers timestamp columns added
+  // by older/newer Pinsk versions, not only the original known column list.
   await pool.query(`
     DO $$
     DECLARE
@@ -457,23 +459,40 @@ async function initializeDatabase() {
         SELECT table_schema, table_name, column_name
         FROM information_schema.columns
         WHERE table_schema = 'public'
-          AND data_type = 'integer'
+          AND data_type IN ('integer', 'smallint')
           AND (
-            (table_name = 'sessions' AND column_name = 'expires_at')
-            OR (table_name = 'email_verifications' AND column_name IN ('expires_at', 'last_sent_at'))
-            OR (table_name = 'password_resets' AND column_name IN ('expires_at', 'last_sent_at', 'verified_at'))
-            OR (table_name = 'design_projects' AND column_name = 'created_at')
-            OR (table_name = 'design_usage' AND column_name = 'last_started_at')
+            column_name ~* '(^|_)(created|updated|expires|started|sent|verified|timestamp|time|date)(_|$)'
+            OR column_name ~* '(_at|At)$'
           )
       LOOP
         EXECUTE format(
           'ALTER TABLE %I.%I ALTER COLUMN %I TYPE BIGINT USING %I::BIGINT',
           col.table_schema, col.table_name, col.column_name, col.column_name
         );
-        RAISE NOTICE 'Pinsk migration: %.%.% -> BIGINT',
+        RAISE NOTICE 'Pinsk timestamp migration: %.%.% -> BIGINT',
           col.table_schema, col.table_name, col.column_name;
       END LOOP;
     END $$;
+
+    -- Explicit guards for the Design Studio columns involved in website creation
+    -- and project history. These remain safe if they are already BIGINT.
+    ALTER TABLE design_projects
+      ALTER COLUMN created_at TYPE BIGINT USING created_at::BIGINT;
+
+    ALTER TABLE design_usage
+      ALTER COLUMN last_started_at TYPE BIGINT USING last_started_at::BIGINT;
+
+    ALTER TABLE sessions
+      ALTER COLUMN expires_at TYPE BIGINT USING expires_at::BIGINT;
+
+    ALTER TABLE email_verifications
+      ALTER COLUMN expires_at TYPE BIGINT USING expires_at::BIGINT,
+      ALTER COLUMN last_sent_at TYPE BIGINT USING last_sent_at::BIGINT;
+
+    ALTER TABLE password_resets
+      ALTER COLUMN expires_at TYPE BIGINT USING expires_at::BIGINT,
+      ALTER COLUMN last_sent_at TYPE BIGINT USING last_sent_at::BIGINT,
+      ALTER COLUMN verified_at TYPE BIGINT USING verified_at::BIGINT;
   `);
 
   const timestampTypeCheck = await pool.query(`
@@ -489,7 +508,19 @@ async function initializeDatabase() {
       )
     ORDER BY table_name, column_name
   `);
+
+  const invalidTimestampColumns = timestampTypeCheck.rows.filter(
+    row => row.data_type !== 'bigint'
+  );
+
   console.log('Pinsk: типы timestamp-колонок PostgreSQL:', timestampTypeCheck.rows);
+
+  if (invalidTimestampColumns.length > 0) {
+    throw new Error(
+      'Pinsk DB migration failed: timestamp columns are not BIGINT: ' +
+      invalidTimestampColumns.map(row => `${row.table_name}.${row.column_name}=${row.data_type}`).join(', ')
+    );
+  }
 
   await pool.query(`
     UPDATE users
@@ -4368,7 +4399,10 @@ app.post("/api/design/history", auth, async (req, res) => {
       return res.status(400).json({ error: "Некорректные данные проекта." });
     }
 
-    const createdAt = Number(req.body?.createdAt) || Date.now();
+    const incomingCreatedAt = Number(req.body?.createdAt);
+    const createdAt = Number.isSafeInteger(incomingCreatedAt) && incomingCreatedAt > 0
+      ? incomingCreatedAt
+      : Date.now();
 
     await pool.query(
       `INSERT INTO design_projects (id, user_id, title, prompt, html, css, js, created_at)
