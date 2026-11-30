@@ -2167,9 +2167,9 @@ function limitsFor(user) {
   return LIMITS[user.role] || LIMITS.FREE;
 }
 
-// Website generation: FREE gets 10 successful sites for the lifetime of the
-// account and a 300-second (5-minute) cooldown between starts. PRO/OWNER have no count
-// limit and no cooldown. A short lock still prevents simultaneous duplicate runs.
+// Website generation: every plan has a 300-second (5-minute) cooldown after
+// each successful generation. FREE also has a lifetime limit of 10 sites;
+// PRO/OWNER have no total-count limit. A lock prevents simultaneous duplicate runs.
 async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
   const role = String(user?.role || "FREE").toUpperCase();
@@ -2192,8 +2192,7 @@ async function reserveWebsiteGeneration(user) {
         OR last_started_at < ($2::BIGINT - 300000::BIGINT)
       )
       AND (
-        $3::BOOLEAN = TRUE
-        OR last_started_at = 0::BIGINT
+        last_started_at = 0::BIGINT
         OR last_started_at <= ($2::BIGINT - 300000::BIGINT)
       )
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
@@ -2229,9 +2228,10 @@ async function completeWebsiteGeneration(userId) {
   await pool.query(`
     UPDATE design_usage
     SET generated_count = generated_count + 1,
+        last_started_at = $2::BIGINT,
         generation_in_progress = FALSE
     WHERE user_id = $1
-  `, [userId]);
+  `, [userId, Date.now()]);
 }
 
 async function releaseWebsiteGeneration(userId) {
