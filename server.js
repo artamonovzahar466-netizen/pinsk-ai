@@ -402,13 +402,13 @@ async function initializeDatabase() {
       html TEXT NOT NULL,
       css TEXT NOT NULL,
       js TEXT NOT NULL,
-      created_at BIGINT NOT NULL
+      created_at INTEGER NOT NULL
     );
 
     CREATE TABLE IF NOT EXISTS design_usage (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       generated_count INTEGER NOT NULL DEFAULT 0,
-      last_started_at BIGINT NOT NULL DEFAULT 0,
+      last_started_at INTEGER NOT NULL DEFAULT 0,
       generation_in_progress BOOLEAN NOT NULL DEFAULT FALSE
     );
 
@@ -444,55 +444,37 @@ async function initializeDatabase() {
       ON design_projects(user_id, created_at DESC);
   `);
 
-  // PERMANENT TIMESTAMP OVERFLOW FIX.
-  // JavaScript Date.now() returns 13-digit milliseconds. PostgreSQL INTEGER
-  // cannot store that value; BIGINT can. Do not convert these values to seconds:
-  // the application compares session/code/cooldown timestamps in milliseconds.
-  // This migration runs on every startup and also covers timestamp columns added
-  // by older/newer Pinsk versions, not only the original known column list.
+  // Design Studio stores Unix timestamps in INTEGER seconds (not milliseconds).
+  // Convert legacy BIGINT millisecond values to seconds before narrowing the columns.
+  // Existing values already in seconds are left unchanged.
   await pool.query(`
     DO $$
     DECLARE
       col RECORD;
     BEGIN
       FOR col IN
-        SELECT table_schema, table_name, column_name
+        SELECT table_schema, table_name, column_name, data_type
         FROM information_schema.columns
         WHERE table_schema = 'public'
-          AND data_type IN ('integer', 'smallint')
           AND (
-            column_name ~* '(^|_)(created|updated|expires|started|sent|verified|timestamp|time|date)(_|$)'
-            OR column_name ~* '(_at|At)$'
+            (table_name = 'design_projects' AND column_name = 'created_at')
+            OR (table_name = 'design_usage' AND column_name = 'last_started_at')
           )
       LOOP
-        EXECUTE format(
-          'ALTER TABLE %I.%I ALTER COLUMN %I TYPE BIGINT USING %I::BIGINT',
-          col.table_schema, col.table_name, col.column_name, col.column_name
-        );
-        RAISE NOTICE 'Pinsk timestamp migration: %.%.% -> BIGINT',
-          col.table_schema, col.table_name, col.column_name;
+        IF col.data_type IN ('bigint', 'integer', 'smallint', 'numeric') THEN
+          EXECUTE format(
+            'ALTER TABLE %I.%I ALTER COLUMN %I TYPE INTEGER USING '
+            || 'CASE WHEN %I::NUMERIC > 2147483647 '
+            || 'THEN FLOOR(%I::NUMERIC / 1000)::INTEGER '
+            || 'ELSE %I::INTEGER END',
+            col.table_schema, col.table_name, col.column_name,
+            col.column_name, col.column_name, col.column_name
+          );
+          RAISE NOTICE 'Pinsk migration: %.%.% -> INTEGER Unix seconds',
+            col.table_schema, col.table_name, col.column_name;
+        END IF;
       END LOOP;
     END $$;
-
-    -- Explicit guards for the Design Studio columns involved in website creation
-    -- and project history. These remain safe if they are already BIGINT.
-    ALTER TABLE design_projects
-      ALTER COLUMN created_at TYPE BIGINT USING created_at::BIGINT;
-
-    ALTER TABLE design_usage
-      ALTER COLUMN last_started_at TYPE BIGINT USING last_started_at::BIGINT;
-
-    ALTER TABLE sessions
-      ALTER COLUMN expires_at TYPE BIGINT USING expires_at::BIGINT;
-
-    ALTER TABLE email_verifications
-      ALTER COLUMN expires_at TYPE BIGINT USING expires_at::BIGINT,
-      ALTER COLUMN last_sent_at TYPE BIGINT USING last_sent_at::BIGINT;
-
-    ALTER TABLE password_resets
-      ALTER COLUMN expires_at TYPE BIGINT USING expires_at::BIGINT,
-      ALTER COLUMN last_sent_at TYPE BIGINT USING last_sent_at::BIGINT,
-      ALTER COLUMN verified_at TYPE BIGINT USING verified_at::BIGINT;
   `);
 
   const timestampTypeCheck = await pool.query(`
@@ -500,27 +482,12 @@ async function initializeDatabase() {
     FROM information_schema.columns
     WHERE table_schema = 'public'
       AND (
-        (table_name = 'sessions' AND column_name = 'expires_at')
-        OR (table_name = 'email_verifications' AND column_name IN ('expires_at', 'last_sent_at'))
-        OR (table_name = 'password_resets' AND column_name IN ('expires_at', 'last_sent_at', 'verified_at'))
-        OR (table_name = 'design_projects' AND column_name = 'created_at')
+        (table_name = 'design_projects' AND column_name = 'created_at')
         OR (table_name = 'design_usage' AND column_name = 'last_started_at')
       )
     ORDER BY table_name, column_name
   `);
-
-  const invalidTimestampColumns = timestampTypeCheck.rows.filter(
-    row => row.data_type !== 'bigint'
-  );
-
-  console.log('Pinsk: типы timestamp-колонок PostgreSQL:', timestampTypeCheck.rows);
-
-  if (invalidTimestampColumns.length > 0) {
-    throw new Error(
-      'Pinsk DB migration failed: timestamp columns are not BIGINT: ' +
-      invalidTimestampColumns.map(row => `${row.table_name}.${row.column_name}=${row.data_type}`).join(', ')
-    );
-  }
+  console.log('Pinsk: Design Studio timestamps (Unix seconds):', timestampTypeCheck.rows);
 
   await pool.query(`
     UPDATE users
@@ -2205,7 +2172,7 @@ async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
   const role = String(user?.role || "FREE").toUpperCase();
   const unlimited = role === "PRO" || role === "OWNER";
-  const now = Date.now();
+  const now = Math.floor(Date.now() / 1000);
 
   await pool.query(`
     INSERT INTO design_usage (user_id)
@@ -2218,8 +2185,8 @@ async function reserveWebsiteGeneration(user) {
     SET last_started_at = $2,
         generation_in_progress = TRUE
     WHERE user_id = $1
-      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300000)
-      AND ($3::BOOLEAN = TRUE OR last_started_at = 0 OR last_started_at <= $2 - 300000)
+      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300)
+      AND ($3::BOOLEAN = TRUE OR last_started_at = 0 OR last_started_at <= $2 - 300)
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
     RETURNING generated_count
   `, [userId, now, unlimited]);
@@ -2241,11 +2208,11 @@ async function reserveWebsiteGeneration(user) {
     return { allowed: false, reason: "limit", generated, limit: 10 };
   }
 
-  if (current.generation_in_progress && lastStartedAt >= now - 300000) {
+  if (current.generation_in_progress && lastStartedAt >= now - 300) {
     return { allowed: false, reason: "busy", generated };
   }
 
-  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 300000 - now) / 1000));
+  const retryAfter = Math.max(1, Math.ceil(lastStartedAt + 300 - now));
   return { allowed: false, reason: "cooldown", generated, retryAfter };
 }
 
@@ -4370,7 +4337,7 @@ function parseStudioProject(raw) {
 app.get("/api/design/history", auth, async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT id, title, prompt, html, css, js, created_at AS "createdAt"
+      `SELECT id, title, prompt, html, css, js, (created_at::BIGINT * 1000) AS "createdAt"
        FROM design_projects
        WHERE user_id = $1
        ORDER BY created_at DESC
@@ -4399,10 +4366,13 @@ app.post("/api/design/history", auth, async (req, res) => {
       return res.status(400).json({ error: "Некорректные данные проекта." });
     }
 
-    const incomingCreatedAt = Number(req.body?.createdAt);
-    const createdAt = Number.isSafeInteger(incomingCreatedAt) && incomingCreatedAt > 0
-      ? incomingCreatedAt
-      : Date.now();
+    const requestedCreatedAt = Number(req.body?.createdAt) || Date.now();
+    const normalizedCreatedAt = Math.floor(
+      requestedCreatedAt > 2147483647 ? requestedCreatedAt / 1000 : requestedCreatedAt
+    );
+    const createdAt = Number.isFinite(normalizedCreatedAt) && normalizedCreatedAt > 0
+      ? normalizedCreatedAt
+      : Math.floor(Date.now() / 1000);
 
     await pool.query(
       `INSERT INTO design_projects (id, user_id, title, prompt, html, css, js, created_at)
@@ -4533,5 +4503,4 @@ initializeDatabase()
       process.exit(1);
     });
   });
-
 
