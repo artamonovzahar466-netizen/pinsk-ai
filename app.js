@@ -2496,15 +2496,40 @@ async function generateStudioWebsite(event) {
     return;
   }
 
+  // Открываем вкладку непосредственно по нажатию пользователя — так браузер
+  // не блокирует её после долгого ответа Gemini.
+  let websiteWindow = null;
+  try {
+    websiteWindow = window.open("about:blank", "_blank");
+    if (websiteWindow) {
+      websiteWindow.opener = null;
+      websiteWindow.document.open();
+      websiteWindow.document.write(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Pinsk — создание сайта</title><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#101014;color:#f5f3ff;font:16px Arial,sans-serif"><div style="text-align:center;padding:32px"><div style="font-size:28px;margin-bottom:14px">✦ Pinsk AI</div><div>Создаю сайт. Эта вкладка автоматически откроет готовый результат…</div></div></body></html>`);
+      websiteWindow.document.close();
+    }
+  } catch (error) {
+    websiteWindow = null;
+  }
+
   studioWebsiteTask = { id: makeId(), status: "running", prompt, startedAt: Date.now(), error: "" };
   if (button) { button.disabled = true; button.textContent = "Генерирую..."; }
-  if (status) status.textContent = "Pinsk проектирует интерфейс и пишет код. Генерация продолжится, даже если ты перейдёшь в другой раздел.";
+
+  const updateGenerationStatus = () => {
+    if (!status || currentPage !== "studio" || studioWebsiteTask?.status !== "running") return;
+    const elapsed = Math.max(0, Math.floor((Date.now() - studioWebsiteTask.startedAt) / 1000));
+    const minutes = Math.floor(elapsed / 60);
+    const seconds = String(elapsed % 60).padStart(2, "0");
+    status.textContent = `Pinsk создаёт сайт с помощью Gemini. Прошло ${minutes}:${seconds} из 5:00.`;
+  };
+  updateGenerationStatus();
+  const websiteStatusTimer = setInterval(updateGenerationStatus, 1000);
   saveStudioState();
 
   try {
     const data = await api("/api/design/generate", {
       method: "POST",
-      body: JSON.stringify({ prompt, language })
+      body: JSON.stringify({ prompt, language }),
+      signal: AbortSignal.timeout(300000)
     });
 
     const files = {
@@ -2523,6 +2548,20 @@ async function generateStudioWebsite(event) {
     studioWebsiteTask.finishedAt = Date.now();
     saveStudioState();
 
+    // Открываем полноценную страницу сайта в отдельной вкладке.
+    // В редакторе при этом остаётся доступен код и встроенный предпросмотр.
+    if (websiteWindow && !websiteWindow.closed) {
+      try {
+        const completedDocument = buildStudioDocument();
+        const previewBlob = new Blob([completedDocument], { type: "text/html;charset=utf-8" });
+        const previewUrl = URL.createObjectURL(previewBlob);
+        websiteWindow.location.replace(previewUrl);
+      } catch (openError) {
+        try { websiteWindow.close(); } catch (_) {}
+        websiteWindow = null;
+      }
+    }
+
     // Обновляем элементы только если пользователь всё ещё находится в Design Studio.
     if (currentPage === "studio") {
       const workspace = $("studioWorkspace");
@@ -2534,25 +2573,35 @@ async function generateStudioWebsite(event) {
       });
       updateStudioPreview();
       if ($("studioWebsiteStatus")) {
-        $("studioWebsiteStatus").textContent = "Сайт создан. Проект сохранён в истории Студии. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
+        $("studioWebsiteStatus").textContent = websiteWindow
+          ? "Сайт создан и автоматически открыт в новой вкладке. Код и история проекта сохранены в Студии."
+          : "Сайт создан. Браузер заблокировал новую вкладку — открой предпросмотр ниже. Проект сохранён в истории Студии.";
       }
       if ($("studioWebsiteSubmit")) {
         $("studioWebsiteSubmit").disabled = false;
         $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
       }
     } else {
-      toast("Сайт готов! Он сохранён в истории Студии дизайна.");
+      toast(websiteWindow
+        ? "Сайт готов и открыт в новой вкладке. Проект сохранён в истории Студии."
+        : "Сайт готов! Браузер заблокировал новую вкладку, но проект сохранён в истории Студии.");
     }
   } catch (error) {
     studioWebsiteTask.status = "error";
-    studioWebsiteTask.error = error.message || "Не удалось создать сайт.";
+    studioWebsiteTask.error = error?.name === "TimeoutError"
+      ? "Время генерации сайта превысило 5 минут. Попробуй ещё раз с более коротким описанием."
+      : (error.message || "Не удалось создать сайт.");
     saveStudioState();
+    if (websiteWindow && !websiteWindow.closed) {
+      try { websiteWindow.close(); } catch (_) {}
+    }
     if (currentPage === "studio" && $("studioWebsiteStatus")) {
       $("studioWebsiteStatus").textContent = studioWebsiteTask.error;
     } else {
       toast(studioWebsiteTask.error);
     }
   } finally {
+    clearInterval(websiteStatusTimer);
     if (currentPage === "studio" && $("studioWebsiteSubmit")) {
       $("studioWebsiteSubmit").disabled = false;
       $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
