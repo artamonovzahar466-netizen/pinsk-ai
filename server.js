@@ -2456,6 +2456,65 @@ function normalizeSearchResult(item) {
   };
 }
 
+// ==========================================
+// DATA ANALYSIS — FILE UPLOAD + GEMINI
+// ==========================================
+
+app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
+  try {
+    const file = req.file;
+    const question = String(req.body?.question || "Проанализируй файл, найди закономерности и сделай выводы.").trim();
+
+    if (!file) {
+      return res.status(400).json({ error: "Сначала выбери файл для анализа." });
+    }
+
+    if (question.length > 5000) {
+      return res.status(400).json({ error: "Вопрос слишком длинный (максимум 5000 символов)." });
+    }
+
+    let content;
+    if (isImage(file)) {
+      content = [
+        { type: "text", text: `Проанализируй изображение. Задача пользователя: ${question}` },
+        { type: "image_url", image_url: { url: `data:${fileMime(file)};base64,${file.buffer.toString("base64")}` } }
+      ];
+    } else {
+      const extractedText = await extractFileText(file);
+      if (!String(extractedText || "").trim()) {
+        return res.status(422).json({ error: "Не удалось извлечь данные из файла. Проверь, что файл не пустой и не повреждён." });
+      }
+
+      content = `Проанализируй содержимое файла «${safeFileName(file.originalname)}».\n\nЗадача пользователя: ${question}\n\nСОДЕРЖИМОЕ ФАЙЛА:\n${String(extractedText).slice(0, 120000)}\n\nДай структурированный ответ на русском языке: краткое резюме, ключевые данные и закономерности, проблемы/аномалии (если есть), выводы и практические рекомендации. Для таблиц используй Markdown.`;
+    }
+
+    const answer = await askAI([
+      {
+        role: "system",
+        content: "Ты — аналитик данных Pinsk AI. Анализируй только предоставленный файл и вопрос пользователя. Не выдумывай отсутствующие значения. Если данных недостаточно, прямо укажи это. Отвечай на русском языке, если пользователь явно не попросил другой язык."
+      },
+      { role: "user", content }
+    ]);
+
+    if (!answer) {
+      return res.status(502).json({ error: "Gemini не вернул результат анализа. Попробуй ещё раз." });
+    }
+
+    return res.json({ success: true, answer, fileName: safeFileName(file.originalname) });
+  } catch (error) {
+    console.error("Data analysis error:", error.stack || error.message);
+    const status = Number(error.status) >= 400 && Number(error.status) < 600
+      ? Number(error.status)
+      : 500;
+    return res.status(status).json({
+      error: status === 503 || status === 429
+        ? "Gemini временно перегружен или все API-ключи заняты. Попробуй ещё раз."
+        : (error.message || "Не удалось выполнить анализ файла.")
+    });
+  }
+});
+
+
 app.post("/api/search", auth, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
 
@@ -4480,5 +4539,4 @@ initializeDatabase()
       process.exit(1);
     });
   });
-
 
