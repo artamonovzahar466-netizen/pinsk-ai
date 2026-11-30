@@ -3801,85 +3801,6 @@ app.post(
 
 
 // ==========================================
-// DESIGN STUDIO — WEBSITE GENERATION
-// ==========================================
-
-app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (req, res) => {
-  let messageReserved = false;
-  let websiteGenerationReserved = false;
-
-  try {
-    const prompt = String(req.body.prompt || "").trim();
-    const language = String(req.body.language || "ru-RU");
-
-    const designLanguageInstruction =
-      `Весь видимый текст сайта (заголовки, кнопки, меню, подписи, сообщения, формы и примеры) пиши на ${AI_LANGUAGE_NAMES[language] || "русском языке"}. Не используй английский для текста интерфейса, если выбран другой язык. Имена брендов и технические идентификаторы не переводи.`;
-
-    if (!prompt) {
-      return res.status(400).json({
-        error: "Опиши сайт, который нужно создать."
-      });
-    }
-
-    if (prompt.length > 5000) {
-      return res.status(400).json({
-        error: "Описание сайта не должно превышать 5000 символов."
-      });
-    }
-
-    const limits = limitsFor(req.user);
-
-    if (limits.messages !== Infinity) {
-      messageReserved = await reserveMessage(req.user.id);
-
-      if (!messageReserved) {
-        const usage = await getUsage(req.user.id);
-
-        return res.status(429).json({
-          error: "Дневной лимит сообщений исчерпан.",
-          code: "DAILY_LIMIT_REACHED",
-          used: usage.messages,
-          limit: limits.messages
-        });
-      }
-    }
-
-    const websiteReservation = await reserveWebsiteGeneration(req.user);
-
-    if (!websiteReservation.allowed) {
-      if (messageReserved) {
-        await releaseMessage(req.user.id).catch(() => {});
-        messageReserved = false;
-      }
-
-      if (websiteReservation.reason === "limit") {
-        return res.status(403).json({
-          error: "Ты использовал все 10 бесплатных генераций сайтов. Перейди на Pinsk PRO, чтобы создавать сайты без ограничения по количеству.",
-          code: "FREE_WEBSITE_LIMIT_REACHED",
-          used: websiteReservation.generated,
-          limit: 10
-        });
-      }
-
-      if (websiteReservation.reason === "busy") {
-        return res.status(409).json({
-          error: "Создание сайта уже выполняется. Дождись завершения текущей генерации.",
-          code: "WEBSITE_GENERATION_IN_PROGRESS"
-        });
-      }
-
-      return res.status(429).json({
-        error: `Следующий сайт можно создавать через ${websiteReservation.retryAfter} сек.`,
-        code: "WEBSITE_COOLDOWN",
-        retryAfter: websiteReservation.retryAfter
-      });
-    }
-
-    websiteGenerationReserved = true;
-
-
-
-// ==========================================
 // PARSE DESIGN STUDIO RESPONSE
 // ==========================================
 
@@ -4091,6 +4012,85 @@ function parseStudioProject(raw) {
   // 5. Если ответ не распознан, возвращаем null.
   return null;
 }
+
+// ==========================================
+// DESIGN STUDIO — WEBSITE GENERATION
+// ==========================================
+
+app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (req, res) => {
+  let messageReserved = false;
+  let websiteGenerationReserved = false;
+
+  try {
+    const prompt = String(req.body.prompt || "").trim();
+    const language = String(req.body.language || "ru-RU");
+
+    const designLanguageInstruction =
+      `Весь видимый текст сайта (заголовки, кнопки, меню, подписи, сообщения, формы и примеры) пиши на ${AI_LANGUAGE_NAMES[language] || "русском языке"}. Не используй английский для текста интерфейса, если выбран другой язык. Имена брендов и технические идентификаторы не переводи.`;
+
+    if (!prompt) {
+      return res.status(400).json({
+        error: "Опиши сайт, который нужно создать."
+      });
+    }
+
+    if (prompt.length > 5000) {
+      return res.status(400).json({
+        error: "Описание сайта не должно превышать 5000 символов."
+      });
+    }
+
+    const limits = limitsFor(req.user);
+
+    if (limits.messages !== Infinity) {
+      messageReserved = await reserveMessage(req.user.id);
+
+      if (!messageReserved) {
+        const usage = await getUsage(req.user.id);
+
+        return res.status(429).json({
+          error: "Дневной лимит сообщений исчерпан.",
+          code: "DAILY_LIMIT_REACHED",
+          used: usage.messages,
+          limit: limits.messages
+        });
+      }
+    }
+
+    const websiteReservation = await reserveWebsiteGeneration(req.user);
+
+    if (!websiteReservation.allowed) {
+      if (messageReserved) {
+        await releaseMessage(req.user.id).catch(() => {});
+        messageReserved = false;
+      }
+
+      if (websiteReservation.reason === "limit") {
+        return res.status(403).json({
+          error: "Ты использовал все 10 бесплатных генераций сайтов. Перейди на Pinsk PRO, чтобы создавать сайты без ограничения по количеству.",
+          code: "FREE_WEBSITE_LIMIT_REACHED",
+          used: websiteReservation.generated,
+          limit: 10
+        });
+      }
+
+      if (websiteReservation.reason === "busy") {
+        return res.status(409).json({
+          error: "Создание сайта уже выполняется. Дождись завершения текущей генерации.",
+          code: "WEBSITE_GENERATION_IN_PROGRESS"
+        });
+      }
+
+      return res.status(429).json({
+        error: `Следующий сайт можно создавать через ${websiteReservation.retryAfter} сек.`,
+        code: "WEBSITE_COOLDOWN",
+        retryAfter: websiteReservation.retryAfter
+      });
+    }
+
+    websiteGenerationReserved = true;
+
+
 
     // ==========================================
     // GEMINI PROMPT — DESIGN STUDIO
