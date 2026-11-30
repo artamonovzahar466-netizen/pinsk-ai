@@ -2167,9 +2167,9 @@ function limitsFor(user) {
   return LIMITS[user.role] || LIMITS.FREE;
 }
 
-// Website generation: every plan has a 300-second (5-minute) cooldown after
-// each successful generation. FREE also has a lifetime limit of 10 sites;
-// PRO/OWNER have no total-count limit. A lock prevents simultaneous duplicate runs.
+// Website generation: FREE gets 10 successful sites for the lifetime of the
+// account and a 300-second (5-minute) cooldown between starts. PRO/OWNER have no count
+// limit and no cooldown. A short lock still prevents simultaneous duplicate runs.
 async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
   const role = String(user?.role || "FREE").toUpperCase();
@@ -2184,17 +2184,11 @@ async function reserveWebsiteGeneration(user) {
 
   const reserved = await pool.query(`
     UPDATE design_usage
-    SET last_started_at = $2::BIGINT,
+    SET last_started_at = $2,
         generation_in_progress = TRUE
     WHERE user_id = $1
-      AND (
-        generation_in_progress = FALSE
-        OR last_started_at < ($2::BIGINT - 300000::BIGINT)
-      )
-      AND (
-        last_started_at = 0::BIGINT
-        OR last_started_at <= ($2::BIGINT - 300000::BIGINT)
-      )
+      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300000)
+      AND ($3::BOOLEAN = TRUE OR last_started_at = 0 OR last_started_at <= $2 - 300000)
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
     RETURNING generated_count
   `, [userId, now, unlimited]);
@@ -2228,10 +2222,9 @@ async function completeWebsiteGeneration(userId) {
   await pool.query(`
     UPDATE design_usage
     SET generated_count = generated_count + 1,
-        last_started_at = $2::BIGINT,
         generation_in_progress = FALSE
     WHERE user_id = $1
-  `, [userId, Date.now()]);
+  `, [userId]);
 }
 
 async function releaseWebsiteGeneration(userId) {
@@ -2929,6 +2922,84 @@ async function askAI(messages, externalSignal = null) {
 
 // Голосовой вывод выполняется встроенной озвучкой браузера (SpeechSynthesis).
 // Внешний TTS-провайдер и API-ключ для голосового режима не требуются.
+
+// ==========================================
+// DATA ANALYSIS
+// ==========================================
+
+app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
+  let fileReserved = false;
+  try {
+    const file = req.file;
+    const question = String(req.body?.question || "Проанализируй данные и сделай выводы.").trim();
+
+    if (!file) {
+      return res.status(400).json({ error: "Файл для анализа не прикреплён." });
+    }
+
+    const limits = limitsFor(req.user);
+    if (limits.files !== Infinity) {
+      fileReserved = await reserveCounter(req.user.id, "files", 1, limits.files);
+      if (!fileReserved) {
+        const usage = await getUsage(req.user.id);
+        return res.status(429).json({
+          error: "Дневной лимит файлов исчерпан.",
+          code: "FILE_LIMIT_REACHED",
+          used: usage.files,
+          limit: limits.files
+        });
+      }
+    }
+
+    const extension = path.extname(file.originalname).toLowerCase();
+    const userParts = [{ type: "text", text: question + "\n\nПроанализируй прикреплённый файл подробно. Для таблиц вычисли основные показатели, найди закономерности и аномалии, приведи конкретные числовые результаты и сделай понятные выводы. Не выдумывай данные." }];
+
+    if (extension === ".pdf") {
+      userParts.push({
+        type: "file_data",
+        file_data: { url: `data:application/pdf;base64,${file.buffer.toString("base64")}` }
+      });
+    } else if (isImage(file)) {
+      userParts.push({
+        type: "image_url",
+        image_url: { url: `data:${fileMime(file)};base64,${file.buffer.toString("base64")}` }
+      });
+    } else {
+      const extracted = await extractFileText(file);
+      if (!extracted.trim()) {
+        if (fileReserved) await releaseCounter(req.user.id, "files", 1);
+        return res.status(400).json({ error: "В файле не удалось найти текст или данные для анализа." });
+      }
+      userParts.push({
+        type: "text",
+        text: `\n\nФайл: ${safeFileName(file.originalname)}\n\n${extracted.slice(0, 180000)}`
+      });
+    }
+
+    const language = String(req.body?.language || "ru-RU");
+    const languageNames = {
+      "ru-RU": "русском", "kk-KZ": "казахском", "en-GB": "английском",
+      "az-AZ": "азербайджанском", "zh-CN": "китайском", "it-IT": "итальянском",
+      "fr-FR": "французском", "es-ES": "испанском", "de-DE": "немецком"
+    };
+
+    const answer = await askAI([
+      { role: "system", content: `Ты — аналитик данных Pinsk AI. Отвечай на ${languageNames[language] || "русском"} языке. Используй только сведения из предоставленного файла. Не придумывай числа. Структурируй ответ: краткий итог, подробный анализ, важные закономерности/ошибки, выводы и рекомендации.` },
+      { role: "user", content: userParts }
+    ]);
+
+    return res.json({ success: true, answer, filename: safeFileName(file.originalname) });
+  } catch (error) {
+    if (fileReserved) {
+      try { await releaseCounter(req.user.id, "files", 1); } catch (_) {}
+    }
+    console.error("Data analysis error:", error.message, error.stack || "");
+    return res.status(error.status || 500).json({
+      error: error.message || "Не удалось проанализировать файл."
+    });
+  }
+});
+
 
 // ==========================================
 // CHAT WITH FILES AND IMAGES
@@ -4207,9 +4278,7 @@ function parseStudioProject(raw) {
   } catch (error) {
     console.error(
       "Design Studio Gemini generation error:",
-      error.message,
-      error.code ? `PostgreSQL code: ${error.code}` : "",
-      error.stack || ""
+      error.message
     );
 
     if (messageReserved) {
@@ -4405,3 +4474,4 @@ initializeDatabase()
       process.exit(1);
     });
   });
+
