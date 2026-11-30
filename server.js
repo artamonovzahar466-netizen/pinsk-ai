@@ -476,6 +476,25 @@ async function initializeDatabase() {
     END $$;
   `);
 
+  // Explicit safety migration for the Design Studio cooldown timestamp.
+  // Keep this direct ALTER even though the generic migration above also checks it:
+  // it guarantees the existing Supabase column is BIGINT before any generation request.
+  await pool.query(`
+    ALTER TABLE public.design_usage
+    ALTER COLUMN last_started_at TYPE BIGINT
+    USING CASE
+      WHEN last_started_at::NUMERIC > 100000000000
+        THEN (last_started_at::NUMERIC / 1000)::BIGINT
+      ELSE last_started_at::BIGINT
+    END
+  `);
+
+  await pool.query(`
+    ALTER TABLE public.design_projects
+    ALTER COLUMN created_at TYPE BIGINT
+    USING created_at::BIGINT
+  `);
+
   const timestampTypeCheck = await pool.query(`
     SELECT table_name, column_name, data_type
     FROM information_schema.columns
@@ -2174,7 +2193,7 @@ async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
   const role = String(user?.role || "FREE").toUpperCase();
   const unlimited = role === "PRO" || role === "OWNER";
-  const now = Date.now();
+  const now = Math.floor(Date.now() / 1000);
 
   await pool.query(`
     INSERT INTO design_usage (user_id)
@@ -2184,11 +2203,11 @@ async function reserveWebsiteGeneration(user) {
 
   const reserved = await pool.query(`
     UPDATE design_usage
-    SET last_started_at = $2,
+    SET last_started_at = $2::BIGINT,
         generation_in_progress = TRUE
     WHERE user_id = $1
-      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300000)
-      AND ($3::BOOLEAN = TRUE OR last_started_at = 0 OR last_started_at <= $2 - 300000)
+      AND (generation_in_progress = FALSE OR last_started_at < ($2::BIGINT - 300::BIGINT))
+      AND ($3::BOOLEAN = TRUE OR last_started_at = 0::BIGINT OR last_started_at <= ($2::BIGINT - 300::BIGINT))
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
     RETURNING generated_count
   `, [userId, now, unlimited]);
@@ -2210,11 +2229,11 @@ async function reserveWebsiteGeneration(user) {
     return { allowed: false, reason: "limit", generated, limit: 10 };
   }
 
-  if (current.generation_in_progress && lastStartedAt >= now - 300000) {
+  if (current.generation_in_progress && lastStartedAt >= now - 300) {
     return { allowed: false, reason: "busy", generated };
   }
 
-  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 300000 - now) / 1000));
+  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 300 - now)));
   return { allowed: false, reason: "cooldown", generated, retryAfter };
 }
 
@@ -2922,84 +2941,6 @@ async function askAI(messages, externalSignal = null) {
 
 // Голосовой вывод выполняется встроенной озвучкой браузера (SpeechSynthesis).
 // Внешний TTS-провайдер и API-ключ для голосового режима не требуются.
-
-// ==========================================
-// DATA ANALYSIS
-// ==========================================
-
-app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
-  let fileReserved = false;
-  try {
-    const file = req.file;
-    const question = String(req.body?.question || "Проанализируй данные и сделай выводы.").trim();
-
-    if (!file) {
-      return res.status(400).json({ error: "Файл для анализа не прикреплён." });
-    }
-
-    const limits = limitsFor(req.user);
-    if (limits.files !== Infinity) {
-      fileReserved = await reserveCounter(req.user.id, "files", 1, limits.files);
-      if (!fileReserved) {
-        const usage = await getUsage(req.user.id);
-        return res.status(429).json({
-          error: "Дневной лимит файлов исчерпан.",
-          code: "FILE_LIMIT_REACHED",
-          used: usage.files,
-          limit: limits.files
-        });
-      }
-    }
-
-    const extension = path.extname(file.originalname).toLowerCase();
-    const userParts = [{ type: "text", text: question + "\n\nПроанализируй прикреплённый файл подробно. Для таблиц вычисли основные показатели, найди закономерности и аномалии, приведи конкретные числовые результаты и сделай понятные выводы. Не выдумывай данные." }];
-
-    if (extension === ".pdf") {
-      userParts.push({
-        type: "file_data",
-        file_data: { url: `data:application/pdf;base64,${file.buffer.toString("base64")}` }
-      });
-    } else if (isImage(file)) {
-      userParts.push({
-        type: "image_url",
-        image_url: { url: `data:${fileMime(file)};base64,${file.buffer.toString("base64")}` }
-      });
-    } else {
-      const extracted = await extractFileText(file);
-      if (!extracted.trim()) {
-        if (fileReserved) await releaseCounter(req.user.id, "files", 1);
-        return res.status(400).json({ error: "В файле не удалось найти текст или данные для анализа." });
-      }
-      userParts.push({
-        type: "text",
-        text: `\n\nФайл: ${safeFileName(file.originalname)}\n\n${extracted.slice(0, 180000)}`
-      });
-    }
-
-    const language = String(req.body?.language || "ru-RU");
-    const languageNames = {
-      "ru-RU": "русском", "kk-KZ": "казахском", "en-GB": "английском",
-      "az-AZ": "азербайджанском", "zh-CN": "китайском", "it-IT": "итальянском",
-      "fr-FR": "французском", "es-ES": "испанском", "de-DE": "немецком"
-    };
-
-    const answer = await askAI([
-      { role: "system", content: `Ты — аналитик данных Pinsk AI. Отвечай на ${languageNames[language] || "русском"} языке. Используй только сведения из предоставленного файла. Не придумывай числа. Структурируй ответ: краткий итог, подробный анализ, важные закономерности/ошибки, выводы и рекомендации.` },
-      { role: "user", content: userParts }
-    ]);
-
-    return res.json({ success: true, answer, filename: safeFileName(file.originalname) });
-  } catch (error) {
-    if (fileReserved) {
-      try { await releaseCounter(req.user.id, "files", 1); } catch (_) {}
-    }
-    console.error("Data analysis error:", error.message, error.stack || "");
-    return res.status(error.status || 500).json({
-      error: error.message || "Не удалось проанализировать файл."
-    });
-  }
-});
-
 
 // ==========================================
 // CHAT WITH FILES AND IMAGES
@@ -4474,4 +4415,5 @@ initializeDatabase()
       process.exit(1);
     });
   });
+
 
