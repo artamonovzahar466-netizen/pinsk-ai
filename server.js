@@ -476,25 +476,6 @@ async function initializeDatabase() {
     END $$;
   `);
 
-  // Explicit safety migration for the Design Studio cooldown timestamp.
-  // Keep this direct ALTER even though the generic migration above also checks it:
-  // it guarantees the existing Supabase column is BIGINT before any generation request.
-  await pool.query(`
-    ALTER TABLE public.design_usage
-    ALTER COLUMN last_started_at TYPE BIGINT
-    USING CASE
-      WHEN last_started_at::NUMERIC > 100000000000
-        THEN (last_started_at::NUMERIC / 1000)::BIGINT
-      ELSE last_started_at::BIGINT
-    END
-  `);
-
-  await pool.query(`
-    ALTER TABLE public.design_projects
-    ALTER COLUMN created_at TYPE BIGINT
-    USING created_at::BIGINT
-  `);
-
   const timestampTypeCheck = await pool.query(`
     SELECT table_name, column_name, data_type
     FROM information_schema.columns
@@ -2193,7 +2174,7 @@ async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
   const role = String(user?.role || "FREE").toUpperCase();
   const unlimited = role === "PRO" || role === "OWNER";
-  const now = Math.floor(Date.now() / 1000);
+  const now = Date.now();
 
   await pool.query(`
     INSERT INTO design_usage (user_id)
@@ -2203,11 +2184,11 @@ async function reserveWebsiteGeneration(user) {
 
   const reserved = await pool.query(`
     UPDATE design_usage
-    SET last_started_at = $2::BIGINT,
+    SET last_started_at = $2,
         generation_in_progress = TRUE
     WHERE user_id = $1
-      AND (generation_in_progress = FALSE OR last_started_at < ($2::BIGINT - 300::BIGINT))
-      AND ($3::BOOLEAN = TRUE OR last_started_at = 0::BIGINT OR last_started_at <= ($2::BIGINT - 300::BIGINT))
+      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300000)
+      AND ($3::BOOLEAN = TRUE OR last_started_at = 0 OR last_started_at <= $2 - 300000)
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
     RETURNING generated_count
   `, [userId, now, unlimited]);
@@ -2229,11 +2210,11 @@ async function reserveWebsiteGeneration(user) {
     return { allowed: false, reason: "limit", generated, limit: 10 };
   }
 
-  if (current.generation_in_progress && lastStartedAt >= now - 300) {
+  if (current.generation_in_progress && lastStartedAt >= now - 300000) {
     return { allowed: false, reason: "busy", generated };
   }
 
-  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 300 - now)));
+  const retryAfter = Math.max(1, Math.ceil((lastStartedAt + 300000 - now) / 1000));
   return { allowed: false, reason: "cooldown", generated, retryAfter };
 }
 
@@ -2457,55 +2438,99 @@ function normalizeSearchResult(item) {
 }
 
 // ==========================================
-// DATA ANALYSIS — FILE UPLOAD + GEMINI
+// DATA ANALYSIS — FILES (including scanned PDFs)
 // ==========================================
 
 app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+
   try {
     const file = req.file;
-    const question = String(req.body?.question || "Проанализируй файл, найди закономерности и сделай выводы.").trim();
+    const question = String(
+      req.body?.question || "Проанализируй файл и сделай выводы."
+    ).trim();
 
     if (!file) {
       return res.status(400).json({ error: "Сначала выбери файл для анализа." });
     }
 
     if (question.length > 5000) {
-      return res.status(400).json({ error: "Вопрос слишком длинный (максимум 5000 символов)." });
+      return res.status(400).json({
+        error: "Вопрос слишком длинный (максимум 5000 символов)."
+      });
     }
 
+    const extension = path.extname(file.originalname).toLowerCase();
     let content;
-    if (isImage(file)) {
+
+    if (extension === ".pdf") {
+      // Send the original PDF to Gemini. This supports both text PDFs and
+      // scanned/image-only PDFs, unlike text extraction alone.
+      const header = file.buffer.subarray(0, 5).toString("ascii");
+      if (header !== "%PDF-") {
+        return res.status(422).json({
+          error: "Файл не распознан как PDF. Возможно, он повреждён или имеет неверное расширение."
+        });
+      }
+
       content = [
-        { type: "text", text: `Проанализируй изображение. Задача пользователя: ${question}` },
-        { type: "image_url", image_url: { url: `data:${fileMime(file)};base64,${file.buffer.toString("base64")}` } }
+        {
+          type: "text",
+          text:
+            `Проанализируй прикреплённый PDF-файл «${safeFileName(file.originalname)}».\n` +
+            `Задача пользователя: ${question}\n\n` +
+            "Изучи все доступные страницы, включая отсканированные страницы и таблицы. " +
+            "Если часть текста или страниц невозможно прочитать, укажи это. " +
+            "Не выдумывай данные. Ответь структурированно на русском языке."
+        },
+        {
+          type: "file_data",
+          file_data: {
+            url: `data:application/pdf;base64,${file.buffer.toString("base64")}`
+          }
+        }
       ];
+    } else if (isImage(file)) {
+      return res.status(415).json({
+        error: "Для этого обработчика пока поддерживается PDF и документы с извлекаемым текстом."
+      });
     } else {
       const extractedText = await extractFileText(file);
       if (!String(extractedText || "").trim()) {
-        return res.status(422).json({ error: "Не удалось извлечь данные из файла. Проверь, что файл не пустой и не повреждён." });
+        return res.status(422).json({
+          error: "В файле не найден текст для анализа."
+        });
       }
 
-      content = `Проанализируй содержимое файла «${safeFileName(file.originalname)}».\n\nЗадача пользователя: ${question}\n\nСОДЕРЖИМОЕ ФАЙЛА:\n${String(extractedText).slice(0, 120000)}\n\nДай структурированный ответ на русском языке: краткое резюме, ключевые данные и закономерности, проблемы/аномалии (если есть), выводы и практические рекомендации. Для таблиц используй Markdown.`;
+      content =
+        `Проанализируй содержимое файла «${safeFileName(file.originalname)}».\n\n` +
+        `Задача пользователя: ${question}\n\nСОДЕРЖИМОЕ ФАЙЛА:\n` +
+        String(extractedText).slice(0, 120000) +
+        "\n\nДай структурированный ответ: краткое резюме, ключевые данные, закономерности, проблемы и выводы. Не выдумывай отсутствующие значения.";
     }
 
     const answer = await askAI([
       {
         role: "system",
-        content: "Ты — аналитик данных Pinsk AI. Анализируй только предоставленный файл и вопрос пользователя. Не выдумывай отсутствующие значения. Если данных недостаточно, прямо укажи это. Отвечай на русском языке, если пользователь явно не попросил другой язык."
+        content:
+          "Ты — аналитик данных Pinsk AI. Анализируй только предоставленный файл и вопрос пользователя. " +
+          "Не выдумывай отсутствующие значения. Если данные нечёткие или недостаточны, прямо укажи это. " +
+          "Отвечай на русском языке, если пользователь не попросил другой язык."
       },
       { role: "user", content }
     ]);
 
-    if (!answer) {
-      return res.status(502).json({ error: "Gemini не вернул результат анализа. Попробуй ещё раз." });
-    }
-
-    return res.json({ success: true, answer, fileName: safeFileName(file.originalname) });
+    return res.json({
+      success: true,
+      answer,
+      fileName: safeFileName(file.originalname)
+    });
   } catch (error) {
     console.error("Data analysis error:", error.stack || error.message);
     const status = Number(error.status) >= 400 && Number(error.status) < 600
       ? Number(error.status)
       : 500;
+
     return res.status(status).json({
       error: status === 503 || status === 429
         ? "Gemini временно перегружен или все API-ключи заняты. Попробуй ещё раз."
@@ -4308,71 +4333,6 @@ function parseStudioProject(raw) {
 
 
 // ==========================================
-// DESIGN STUDIO — AI WEBSITE REFINEMENT
-// Updates the existing project instead of generating a new one.
-// ==========================================
-app.post("/api/design/refine", auth, async (req, res) => {
-  let messageReserved = false;
-  try {
-    const prompt = String(req.body?.prompt || "").trim();
-    const html = String(req.body?.html || "");
-    const css = String(req.body?.css || "");
-    const js = String(req.body?.js || "");
-    const language = String(req.body?.language || "ru-RU");
-
-    if (!prompt) return res.status(400).json({ error: "Напиши, что нужно изменить на сайте." });
-    if (prompt.length > 2000) return res.status(400).json({ error: "Команда не должна превышать 2000 символов." });
-    if (!html.trim() || !css.trim()) return res.status(400).json({ error: "Сначала создай сайт." });
-    if (html.length > 120000 || css.length > 120000 || js.length > 80000) {
-      return res.status(413).json({ error: "Код проекта слишком большой для одной доработки." });
-    }
-
-    const limits = limitsFor(req.user);
-    if (limits.messages !== Infinity) {
-      messageReserved = await reserveMessage(req.user.id);
-      if (!messageReserved) return res.status(429).json({ error: "Дневной лимит сообщений исчерпан.", code: "DAILY_LIMIT_REACHED" });
-    }
-
-    const languageName = AI_LANGUAGE_NAMES[language] || "русском языке";
-    const systemPrompt =
-      "Ты — senior frontend-разработчик Pinsk AI. Тебе передан УЖЕ СУЩЕСТВУЮЩИЙ сайт. " +
-      "Выполни только запрошенные изменения, сохрани текущую структуру, стиль, контент и работающие функции, если пользователь явно не просит их изменить. " +
-      "Не создавай сайт заново и не сокращай существующий код. Верни ПОЛНЫЕ обновлённые версии всех трёх файлов: HTML:, CSS:, JavaScript:. " +
-      "HTML — содержимое body без style/script; CSS — полный CSS; JavaScript — полный JS без script-тегов. " +
-      "Не используй заглушки, комментарии вместо кода или фразы 'остальной код без изменений'. " +
-      `Весь новый видимый текст интерфейса пиши на ${languageName}. ` +
-      "Код должен работать автономно в sandbox iframe. Не добавляй внешние библиотеки, CDN-скрипты и API-запросы. Не добавляй пояснений вне трёх разделов.";
-
-    const userContent =
-      "ЗАДАНИЕ ПОЛЬЗОВАТЕЛЯ:\n" + prompt +
-      "\n\nТЕКУЩИЙ HTML:\n" + html +
-      "\n\nТЕКУЩИЙ CSS:\n" + css +
-      "\n\nТЕКУЩИЙ JAVASCRIPT:\n" + (js || "// JavaScript пока отсутствует");
-
-    const answer = await askGeminiForWebsite([
-      { role: "system", content: systemPrompt },
-      { role: "user", content: userContent }
-    ], AbortSignal.timeout(300000));
-
-    const updated = parseStudioProject(answer);
-    if (!updated || !updated.html.trim() || !updated.css.trim()) {
-      throw new Error("Gemini вернул неполный проект. Повтори команду, уточнив желаемые изменения.");
-    }
-    if (!/<(?:!doctype\s+html|html|body|header|main|section|div|article|aside|span|h[1-6]|form|button|img|svg)\b/i.test(updated.html)) {
-      throw new Error("Gemini вернул некорректную HTML-разметку.");
-    }
-
-    return res.json({ success: true, html: updated.html, css: updated.css, js: updated.js });
-  } catch (error) {
-    if (messageReserved) await releaseMessage(req.user.id).catch(() => {});
-    console.error("Design Studio AI refinement error:", error.message);
-    const status = [413, 429, 502, 503, 504].includes(Number(error.status)) ? Number(error.status) : 500;
-    return res.status(status).json({ error: error.message || "Не удалось доработать сайт." });
-  }
-});
-
-
-// ==========================================
 // DESIGN STUDIO — SAVED PROJECT HISTORY
 // ==========================================
 
@@ -4539,4 +4499,5 @@ initializeDatabase()
       process.exit(1);
     });
   });
+
 
