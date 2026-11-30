@@ -2542,9 +2542,21 @@ async function generateStudioWebsite(event) {
       document.querySelectorAll("[data-studio-file]").forEach(tab => {
         tab.classList.toggle("active", tab.dataset.studioFile === "html");
       });
-      updateStudioPreview();
+      // Принудительно перезагружаем iframe предпросмотра уже с новым HTML/CSS/JS.
+      // Пустое srcdoc сбрасывает предыдущую страницу, следующий кадр загружает новый сайт.
+      const previewFrame = $("studioPreview");
+      if (previewFrame) {
+        previewFrame.srcdoc = "";
+        requestAnimationFrame(() => {
+          if (!previewFrame.isConnected) return;
+          previewFrame.srcdoc = buildStudioDocument();
+          saveStudioState();
+        });
+      } else {
+        updateStudioPreview();
+      }
       if ($("studioWebsiteStatus")) {
-        $("studioWebsiteStatus").textContent = "Сайт создан. Код и история проекта сохранены в Студии.";
+        $("studioWebsiteStatus").textContent = "Сайт создан. Просмотр обновлён, проект сохранён в Студии.";
       }
       if ($("studioWebsiteSubmit")) {
         $("studioWebsiteSubmit").disabled = false;
