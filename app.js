@@ -6,12 +6,6 @@
 
 
 
-
-
-
-
-
-
 "use strict";
 
 /* =========================================
@@ -249,6 +243,8 @@ let studioActiveMode = "image";
 let studioWebsiteTask = null;
 let studioCurrentVersionId = null;
 let studioHistorySaveTimer = null;
+let studioRefineCooldownUntil = 0;
+let studioRefineCooldownInterval = null;
 
 function studioStorageKey() {
   const account = String(currentUser?.email || currentUser?.id || "guest").toLowerCase();
@@ -2499,6 +2495,7 @@ function renderStudio() {
   renderStudioImageHistory();
   saveStudioState();
   loadStudioHistoryFromServer();
+  loadStudioRefineCooldown();
 }
 
 async function loadStudioHistoryFromServer() {
@@ -2873,6 +2870,47 @@ async function editStudioImage(event) {
   }
 }
 
+function renderStudioRefineCooldown() {
+  const button = $("studioAiRefineSubmit");
+  if (!button) return;
+
+  const remaining = Math.max(0, Math.ceil((studioRefineCooldownUntil - Date.now()) / 1000));
+  if (remaining <= 0) {
+    if (studioRefineCooldownInterval) {
+      clearInterval(studioRefineCooldownInterval);
+      studioRefineCooldownInterval = null;
+    }
+    studioRefineCooldownUntil = 0;
+    button.disabled = false;
+    button.textContent = "✦ Доработать сайт";
+    return;
+  }
+
+  const minutes = Math.floor(remaining / 60);
+  const seconds = String(remaining % 60).padStart(2, "0");
+  button.disabled = true;
+  button.textContent = `✦ Доработать через ${minutes}:${seconds}`;
+}
+
+function startStudioRefineCooldown(seconds) {
+  const duration = Math.max(0, Number(seconds) || 0);
+  studioRefineCooldownUntil = Date.now() + duration * 1000;
+  if (studioRefineCooldownInterval) clearInterval(studioRefineCooldownInterval);
+  renderStudioRefineCooldown();
+  if (duration > 0) {
+    studioRefineCooldownInterval = setInterval(renderStudioRefineCooldown, 1000);
+  }
+}
+
+async function loadStudioRefineCooldown() {
+  try {
+    const data = await api("/api/design/refine-cooldown");
+    startStudioRefineCooldown(data.remainingSeconds);
+  } catch (error) {
+    console.warn("Не удалось загрузить таймер доработки сайта:", error.message);
+  }
+}
+
 async function refineStudioWebsite(event) {
   event.preventDefault();
   const prompt = $("studioAiRefinePrompt")?.value.trim() || "";
@@ -2940,6 +2978,7 @@ async function refineStudioWebsite(event) {
       button.disabled = false;
       button.textContent = "✦ Доработать сайт";
     }
+    await loadStudioRefineCooldown();
     saveStudioState();
   }
 }
