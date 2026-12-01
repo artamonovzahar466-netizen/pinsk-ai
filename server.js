@@ -2,6 +2,8 @@
 
 
 
+
+
 "use strict";
 
 const express = require("express");
@@ -435,6 +437,11 @@ async function initializeDatabase() {
       generated_count INTEGER NOT NULL DEFAULT 0,
       last_started_at INTEGER NOT NULL DEFAULT 0,
       generation_in_progress BOOLEAN NOT NULL DEFAULT FALSE
+    );
+
+    CREATE TABLE IF NOT EXISTS design_refine_cooldowns (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      last_started_at BIGINT NOT NULL DEFAULT 0
     );
 
     -- Count previously saved Design Studio projects toward the FREE allowance.
@@ -4601,6 +4608,28 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
 
 
 // ==========================================
+// DESIGN STUDIO — WEBSITE REFINEMENT COOLDOWN
+// ==========================================
+app.get("/api/design/refine-cooldown", auth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT GREATEST(0, 180 - (EXTRACT(EPOCH FROM NOW())::BIGINT - last_started_at))::INTEGER AS "remainingSeconds"
+       FROM design_refine_cooldowns
+       WHERE user_id = $1`,
+      [req.user.id]
+    );
+    return res.json({
+      success: true,
+      remainingSeconds: Number(result.rows[0]?.remainingSeconds || 0)
+    });
+  } catch (error) {
+    console.error("Design Studio refinement cooldown read error:", error.message);
+    return res.status(500).json({ error: "Не удалось проверить таймер доработки сайта." });
+  }
+});
+
+
+// ==========================================
 // DESIGN STUDIO — AI WEBSITE REFINEMENT
 // Updates the existing project instead of generating a new one.
 // ==========================================
@@ -4618,6 +4647,31 @@ app.post("/api/design/refine", auth, async (req, res) => {
     if (!html.trim() || !css.trim()) return res.status(400).json({ error: "Сначала создай сайт." });
     if (html.length > 120000 || css.length > 120000 || js.length > 80000) {
       return res.status(413).json({ error: "Код проекта слишком большой для одной доработки." });
+    }
+
+    const cooldownReservation = await pool.query(
+      `INSERT INTO design_refine_cooldowns (user_id, last_started_at)
+       VALUES ($1, EXTRACT(EPOCH FROM NOW())::BIGINT)
+       ON CONFLICT (user_id) DO UPDATE
+       SET last_started_at = EXCLUDED.last_started_at
+       WHERE design_refine_cooldowns.last_started_at <= EXCLUDED.last_started_at - 180
+       RETURNING last_started_at`,
+      [req.user.id]
+    );
+
+    if (cooldownReservation.rowCount === 0) {
+      const remainingResult = await pool.query(
+        `SELECT GREATEST(1, 180 - (EXTRACT(EPOCH FROM NOW())::BIGINT - last_started_at))::INTEGER AS remaining
+         FROM design_refine_cooldowns
+         WHERE user_id = $1`,
+        [req.user.id]
+      );
+      const retryAfter = Number(remainingResult.rows[0]?.remaining || 180);
+      return res.status(429).json({
+        error: `Следующую доработку сайта можно запустить через ${Math.floor(retryAfter / 60)} мин. ${retryAfter % 60} сек.`,
+        code: "REFINE_COOLDOWN",
+        retryAfter
+      });
     }
 
     const limits = limitsFor(req.user);
