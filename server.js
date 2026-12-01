@@ -412,6 +412,22 @@ async function initializeDatabase() {
       created_at INTEGER NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS user_library_files (
+      id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      file_type TEXT NOT NULL DEFAULT 'text',
+      mime_type TEXT NOT NULL DEFAULT 'text/plain',
+      content TEXT NOT NULL DEFAULT '',
+      metadata JSONB NOT NULL DEFAULT '{}'::jsonb,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_user_library_files_updated
+      ON user_library_files(user_id, updated_at DESC);
+
     CREATE TABLE IF NOT EXISTS design_usage (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       generated_count INTEGER NOT NULL DEFAULT 0,
@@ -4686,6 +4702,66 @@ app.post("/api/design/refine", auth, async (req, res) => {
 });
 
 
+
+// ==========================================
+// USER LIBRARY — AUTOMATICALLY SAVED FILES
+// ==========================================
+
+app.get("/api/library/files", auth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id, title, file_type AS "fileType", mime_type AS "mimeType",
+              content, metadata, (EXTRACT(EPOCH FROM created_at) * 1000)::BIGINT AS "createdAt",
+              (EXTRACT(EPOCH FROM updated_at) * 1000)::BIGINT AS "updatedAt"
+       FROM user_library_files
+       WHERE user_id = $1
+       ORDER BY updated_at DESC
+       LIMIT 500`,
+      [req.user.id]
+    );
+    return res.json({ success: true, files: result.rows });
+  } catch (error) {
+    console.error("Library files load error:", error.message);
+    return res.status(500).json({ error: "Не удалось загрузить файлы Библиотеки." });
+  }
+});
+
+app.post("/api/library/files", auth, async (req, res) => {
+  try {
+    const id = String(req.body?.id || "").trim();
+    const title = String(req.body?.title || "Новый файл").trim().slice(0, 180);
+    const fileType = String(req.body?.fileType || "text").trim().slice(0, 30);
+    const mimeType = String(req.body?.mimeType || "text/plain").trim().slice(0, 120);
+    const content = String(req.body?.content ?? "");
+    const metadata = req.body?.metadata && typeof req.body.metadata === "object" && !Array.isArray(req.body.metadata)
+      ? req.body.metadata : {};
+    if (!id || id.length > 180 || !title || content.length > 18_000_000) {
+      return res.status(400).json({ error: "Некорректный файл или превышен допустимый размер файла (около 13 МБ)." });
+    }
+    await pool.query(
+      `INSERT INTO user_library_files (id, user_id, title, file_type, mime_type, content, metadata, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, NOW(), NOW())
+       ON CONFLICT (user_id, id) DO UPDATE SET
+         title = EXCLUDED.title, file_type = EXCLUDED.file_type, mime_type = EXCLUDED.mime_type,
+         content = EXCLUDED.content, metadata = EXCLUDED.metadata, updated_at = NOW()`,
+      [id, req.user.id, title, fileType, mimeType, content, JSON.stringify(metadata)]
+    );
+    return res.json({ success: true, id });
+  } catch (error) {
+    console.error("Library file save error:", error.message);
+    return res.status(500).json({ error: "Не удалось сохранить файл в Библиотеку." });
+  }
+});
+
+app.delete("/api/library/files/:id", auth, async (req, res) => {
+  try {
+    await pool.query("DELETE FROM user_library_files WHERE user_id = $1 AND id = $2", [req.user.id, String(req.params.id)]);
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Library file delete error:", error.message);
+    return res.status(500).json({ error: "Не удалось удалить файл из Библиотеки." });
+  }
+});
 
 // ==========================================
 // DESIGN STUDIO — SAVED PROJECT HISTORY
