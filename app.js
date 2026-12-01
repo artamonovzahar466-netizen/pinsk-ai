@@ -257,6 +257,9 @@ function saveStudioVersion(prompt, files) {
   }).catch(error => {
     console.warn("Не удалось синхронизировать историю сайтов:", error.message);
   });
+  saveWebsiteFilesToLibrary(item).catch(error => {
+    console.warn("Не удалось автоматически сохранить файлы сайта в Библиотеку:", error.message);
+  });
   return item;
 }
 
@@ -299,6 +302,9 @@ function persistEditedStudioVersion() {
     }).catch(error => {
       console.warn("Не удалось сохранить изменения сайта на сервере:", error.message);
     });
+    saveWebsiteFilesToLibrary(item).catch(error => {
+      console.warn("Не удалось обновить файлы сайта в Библиотеке:", error.message);
+    });
   }, 800);
 }
 
@@ -327,8 +333,8 @@ function restoreStudioVersion(id) {
 
 function saveLocal() {
   localStorage.setItem(STORAGE.chats, JSON.stringify(chats));
-  localStorage.setItem(STORAGE.projects, JSON.stringify(projects));
-  localStorage.setItem(STORAGE.library, JSON.stringify(library));
+  // Server-backed files live in Supabase; do not duplicate large code/images in localStorage.
+  localStorage.setItem(STORAGE.library, JSON.stringify(library.filter(item => !item.serverBacked)));
 }
 
 function escapeHTML(value) {
@@ -1163,7 +1169,7 @@ function renderPlans() {
             <li>5 файлов в день</li>
             <li>История чатов</li>
             <li>Базовый ИИ-ассистент</li>
-            <li>Проекты и библиотека</li>
+            <li>Файлы и Библиотека</li>
           </ul>
           <p><strong>Стоимость: 0 ₸</strong></p>
         </div>
@@ -1176,7 +1182,7 @@ function renderPlans() {
             <li>Безлимитные сообщения</li>
             <li>Безлимитные файлы</li>
             <li>Генерация изображений</li>
-            <li>Проекты и библиотека</li>
+            <li>Файлы и Библиотека</li>
             <li>Глубокое рассуждение</li>
             <li>Голосовое общение</li>
             <li>Расширенные инструменты</li>
@@ -1563,6 +1569,61 @@ function updateScrollToBottomButton() {
   );
 }
 
+function stableArtifactHash(value) {
+  let hash = 2166136261;
+  const text = String(value || "");
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function autoSaveAssistantArtifacts(content, imageSource = "") {
+  if (!currentUser) return;
+  const chatKey = String(currentChatId || "general").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 60);
+  const source = String(content || "");
+  const codePattern = /```([a-zA-Z0-9_+.-]*)\s*\n([\s\S]*?)```/g;
+  let match;
+  let blockIndex = 0;
+  while ((match = codePattern.exec(source)) !== null) {
+    const language = String(match[1] || "text").toLowerCase();
+    const code = String(match[2] || "").replace(/\s+$/, "");
+    if (!code.trim()) continue;
+    blockIndex++;
+    const extensionByLanguage = {
+      html: "html", htm: "html", css: "css", javascript: "js", js: "js", jsx: "jsx",
+      ts: "ts", typescript: "ts", tsx: "tsx", python: "py", py: "py", json: "json",
+      xml: "xml", sql: "sql", bash: "sh", sh: "sh", shell: "sh", java: "java",
+      c: "c", cpp: "cpp", csharp: "cs", cs: "cs", php: "php", ruby: "rb", go: "go",
+      rust: "rs", markdown: "md", md: "md", yaml: "yml", yml: "yml", text: "txt", plaintext: "txt"
+    };
+    const ext = extensionByLanguage[language] || "txt";
+    const hash = stableArtifactHash(`${language}\n${code}`);
+    saveLibraryFile({
+      id: `chat-code-${chatKey}-${hash}`,
+      title: `Код ${blockIndex}.${ext}`,
+      fileType: ext,
+      mimeType: "text/plain",
+      content: code,
+      metadata: { source: "chat", chatId: String(currentChatId || ""), language }
+    }).catch(error => console.warn("Автосохранение кода в Библиотеку не удалось:", error.message));
+  }
+  if (imageSource && /^data:image\//i.test(imageSource)) {
+    const hash = stableArtifactHash(imageSource.slice(0, 4000) + imageSource.length);
+    const mime = imageSource.match(/^data:(image\/[a-z0-9.+-]+);base64,/i)?.[1] || "image/png";
+    const ext = mime.split("/")[1].replace("jpeg", "jpg").replace("svg+xml", "svg");
+    saveLibraryFile({
+      id: `chat-image-${chatKey}-${hash}`,
+      title: `Изображение Pinsk.${ext}`,
+      fileType: ext,
+      mimeType: mime,
+      content: imageSource,
+      metadata: { source: "chat", chatId: String(currentChatId || "") }
+    }).catch(error => console.warn("Автосохранение изображения в Библиотеку не удалось:", error.message));
+  }
+}
+
 function renderMessage(role, content, options = {}) {
   const messages = $("messages");
   if (!messages) return;
@@ -1612,6 +1673,7 @@ function renderMessage(role, content, options = {}) {
   }
 
   const imageSource = safeImageSource(options.image || options.imageUrl);
+  if (!isUser) autoSaveAssistantArtifacts(content, imageSource);
 
   if (imageSource) {
     const imageBox = document.createElement("div");
@@ -2031,6 +2093,7 @@ function renderPage(page) {
     toast("Доступ к админ-панели разрешён только владельцу.");
     page = "chat";
   }
+  if (page === "projects") page = "library";
 
   currentPage = page;
 
@@ -2041,7 +2104,6 @@ function renderPage(page) {
   const titles = {
     chat: "Pinsk AI",
     overview: "Обзор",
-    projects: "Проекты",
     library: "Библиотека",
     plugins: "Плагины",
     analysis: "Анализ данных",
@@ -2100,11 +2162,7 @@ function renderPageContent(page) {
             <p>${escapeHTML(currentUser?.role || "FREE")}</p>
           </div>
           <div class="dashboard-card">
-            <h3>Проекты</h3>
-            <p>${projects.length}</p>
-          </div>
-          <div class="dashboard-card">
-            <h3>Библиотека</h3>
+            <h3>Файлы в Библиотеке</h3>
             <p>${library.length}</p>
           </div>
           <div class="dashboard-card">
@@ -2119,20 +2177,6 @@ function renderPageContent(page) {
     return;
   }
 
-  if (page === "projects") {
-    view.innerHTML = `
-      <div class="page-content">
-        <h2>Мои проекты</h2>
-        <button class="primary-button" id="addProject">+ Новый проект</button>
-        <div id="projectsList"></div>
-      </div>
-    `;
-
-    renderProjects();
-    $("addProject")?.addEventListener("click", createProject);
-    return;
-  }
-
   if (page === "library") {
     view.innerHTML = `
       <div class="page-content">
@@ -2143,6 +2187,7 @@ function renderPageContent(page) {
     `;
 
     renderLibrary();
+    loadLibraryFromServer();
     $("addLibraryItem")?.addEventListener("click", addLibraryItem);
     return;
   }
@@ -2420,6 +2465,10 @@ async function loadStudioHistoryFromServer() {
     studioHistory = Array.from(merged.values())
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
       .slice(0, 30);
+    // One-time-compatible migration: previously saved websites are also exposed as Library files.
+    studioHistory.forEach(item => saveWebsiteFilesToLibrary(item).catch(error => {
+      console.warn("Не удалось перенести сайт в Библиотеку:", error.message);
+    }));
     if (!studioCurrentVersionId || !studioHistory.some(item => item.id === studioCurrentVersionId)) {
       studioCurrentVersionId = studioHistory[0]?.id || null;
     }
@@ -2483,6 +2532,14 @@ async function generateStudioImage(event) {
     });
     const source = safeImageSource(data.image || data.imageUrl || data.url);
     if (!source) throw new Error("Сервер не вернул изображение.");
+    if (source.startsWith("data:image/")) {
+      saveLibraryFile({
+        id: `studio-image-${stableArtifactHash(source.slice(0, 4000) + source.length)}`,
+        title: `Изображение — ${prompt.slice(0, 50) || "Pinsk"}.png`,
+        fileType: "png", mimeType: data.mimeType || "image/png", content: source,
+        metadata: { source: "design-studio-image", prompt }
+      }).catch(error => console.warn("Не удалось сохранить изображение в Библиотеку:", error.message));
+    }
 
     const image = document.createElement("img");
     image.src = source;
@@ -2694,6 +2751,14 @@ async function editStudioImage(event) {
 
     const source = safeImageSource(data.image || "");
     if (!source) throw new Error("ИИ не вернул отредактированное изображение.");
+    if (source.startsWith("data:image/")) {
+      saveLibraryFile({
+        id: `studio-edited-image-${stableArtifactHash(source.slice(0, 4000) + source.length)}`,
+        title: `Изменённое изображение — ${prompt.slice(0, 45) || "Pinsk"}.png`,
+        fileType: "png", mimeType: "image/png", content: source,
+        metadata: { source: "design-studio-image-edit", prompt }
+      }).catch(error => console.warn("Не удалось сохранить отредактированное изображение:", error.message));
+    }
 
     const image = document.createElement("img");
     image.src = source;
@@ -3047,25 +3112,18 @@ function openWebSearchPlugin() {
 function openWorkspacePlugin() {
   showModal(`
     <div class="plugin-modal">
-      <div class="plugin-modal__icon">🗂️</div>
-      <h2>Рабочее пространство</h2>
-      <p class="plugin-modal__lead">Выбери, с чем хочешь продолжить работу.</p>
+      <div class="plugin-modal__icon">📚</div>
+      <h2>Библиотека файлов</h2>
+      <p class="plugin-modal__lead">Все созданные сайты, фрагменты кода и материалы автоматически сохраняются в одном месте.</p>
       <div class="plugin-modal__actions">
-        <button type="button" class="plugin-action-button" id="openPluginProjects">
-          <span class="plugin-action-button__icon">📁</span>
-          <span><strong>Проекты</strong><small>Создавай и организуй свои проекты</small></span>
-          <span class="plugin-action-button__arrow">›</span>
-        </button>
         <button type="button" class="plugin-action-button" id="openPluginLibrary">
           <span class="plugin-action-button__icon">📚</span>
-          <span><strong>Библиотека</strong><small>Сохраняй важные материалы и заметки</small></span>
+          <span><strong>Открыть Библиотеку</strong><small>Просматривай и скачивай сохранённые файлы</small></span>
           <span class="plugin-action-button__arrow">›</span>
         </button>
       </div>
     </div>
   `);
-
-  $("openPluginProjects")?.addEventListener("click", () => renderPage("projects"));
   $("openPluginLibrary")?.addEventListener("click", () => renderPage("library"));
 }
 
@@ -3345,29 +3403,181 @@ function createProject() {
    БИБЛИОТЕКА
    ========================================= */
 
+async function loadLibraryFromServer() {
+  if (!currentUser) return;
+  try {
+    const data = await api("/api/library/files");
+    const remote = Array.isArray(data.files) ? data.files.map(item => ({ ...item, serverBacked: true })) : [];
+    const byId = new Map(remote.map(item => [String(item.id), item]));
+    // Older manually-created local notes are migrated to Supabase automatically.
+    const legacyLocal = library.filter(item => !item.serverBacked && !byId.has(String(item.id)));
+    library = [...byId.values(), ...legacyLocal];
+    renderLibrary();
+    for (const item of legacyLocal) {
+      await saveLibraryFile({ ...item, fileType: item.fileType || "txt", mimeType: item.mimeType || "text/plain" });
+    }
+  } catch (error) {
+    console.warn("Не удалось загрузить Библиотеку с сервера:", error.message);
+    renderLibrary();
+  }
+}
+
+async function saveLibraryFile(file) {
+  if (!currentUser || !file) return;
+  const payload = {
+    id: String(file.id || makeId()),
+    title: String(file.title || "Новый файл").slice(0, 180),
+    fileType: String(file.fileType || "text"),
+    mimeType: String(file.mimeType || "text/plain"),
+    content: String(file.content ?? ""),
+    metadata: file.metadata && typeof file.metadata === "object" ? file.metadata : {}
+  };
+  const result = await api("/api/library/files", { method: "POST", body: JSON.stringify(payload) });
+  const saved = { ...payload, id: result.id || payload.id, serverBacked: true, updatedAt: Date.now() };
+  const index = library.findIndex(item => String(item.id) === saved.id);
+  if (index >= 0) library[index] = saved;
+  else library.unshift(saved);
+  saveLocal();
+  if (currentPage === "library") renderLibrary();
+  return saved;
+}
+
+async function saveWebsiteFilesToLibrary(item) {
+  if (!item?.id || !item?.files) return;
+  const title = String(item.title || "Созданный сайт").trim();
+  const files = [
+    { ext: "html", mime: "text/html", content: item.files.html || "", label: "HTML" },
+    { ext: "css", mime: "text/css", content: item.files.css || "", label: "CSS" },
+    { ext: "js", mime: "application/javascript", content: item.files.js || "", label: "JavaScript" }
+  ];
+  await Promise.all([
+    ...files.filter(file => file.content).map(file => saveLibraryFile({
+      id: `studio-${item.id}-${file.ext}`,
+      title: `${title}.${file.ext}`,
+      fileType: file.ext,
+      mimeType: file.mime,
+      content: file.content,
+      metadata: { source: "design-studio", siteId: String(item.id), siteTitle: title, label: file.label, prompt: String(item.prompt || "") }
+    })),
+    saveLibraryFile({
+      id: `studio-${item.id}-bundle`,
+      title: `${title}.pinsk-site.json`,
+      fileType: "json",
+      mimeType: "application/json",
+      content: JSON.stringify({ html: item.files.html || "", css: item.files.css || "", js: item.files.js || "" }, null, 2),
+      metadata: { source: "design-studio", siteId: String(item.id), siteTitle: title, bundle: true, prompt: String(item.prompt || "") }
+    })
+  ]);
+}
+
+function openLibraryFile(fileId) {
+  const item = library.find(entry => String(entry.id) === String(fileId));
+  if (!item) return;
+  if (item.metadata?.source === "design-studio" && item.metadata?.bundle) {
+    return openLibraryWebsite(item.metadata.siteId);
+  }
+  if (String(item.mimeType || "").startsWith("image/") && String(item.content || "").startsWith("data:image/")) {
+    showModal(`
+      <h2>${escapeHTML(item.title || "Изображение")}</h2>
+      <img src="${item.content}" alt="${escapeHTML(item.title || "Изображение")}" style="display:block;max-width:100%;max-height:65vh;object-fit:contain;margin:12px auto;border-radius:10px">
+      <button class="primary-button" id="downloadOpenedLibraryFile" type="button">Скачать изображение</button>
+    `);
+    $("downloadOpenedLibraryFile")?.addEventListener("click", () => downloadLibraryFile(item));
+    return;
+  }
+  showModal(`
+    <h2>${escapeHTML(item.title || "Файл")}</h2>
+    <textarea id="openedLibraryFileContent" style="width:100%;min-height:55vh;font:12px/1.55 Consolas,monospace;white-space:pre;resize:vertical">${escapeHTML(item.content || "")}</textarea>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
+      <button class="primary-button" id="saveOpenedLibraryFile" type="button">Сохранить изменения</button>
+      <button class="secondary-button" id="downloadOpenedLibraryFile" type="button">Скачать</button>
+    </div>
+  `);
+  $("saveOpenedLibraryFile")?.addEventListener("click", async () => {
+    const updated = { ...item, content: $("openedLibraryFileContent")?.value || "" };
+    try {
+      await saveLibraryFile(updated);
+      closeModal();
+      toast("Изменения файла сохранены.");
+    } catch (error) { toast("Не удалось сохранить файл: " + error.message); }
+  });
+  $("downloadOpenedLibraryFile")?.addEventListener("click", () => downloadLibraryFile(item));
+}
+
+async function openLibraryWebsite(siteId) {
+  try {
+    const data = await api("/api/design/history");
+    const item = (Array.isArray(data.projects) ? data.projects : []).find(entry => String(entry.id) === String(siteId));
+    if (!item) throw new Error("Сохранённый сайт не найден в истории Студии.");
+    const normalized = {
+      id: String(item.id), title: String(item.title || "Сайт"), prompt: String(item.prompt || ""),
+      files: { html: String(item.html || ""), css: String(item.css || ""), js: String(item.js || "") },
+      createdAt: Number(item.createdAt) || Date.now()
+    };
+    studioHistory = [normalized, ...studioHistory.filter(entry => String(entry.id) !== normalized.id)];
+    restoreStudioVersion(normalized.id);
+    renderPage("studio");
+  } catch (error) {
+    toast("Не удалось открыть сайт: " + error.message);
+  }
+}
+
+async function downloadLibraryFile(item) {
+  let blob;
+  if (String(item.content || "").startsWith("data:")) {
+    blob = await fetch(item.content).then(response => response.blob());
+  } else {
+    blob = new Blob([String(item.content || "")], { type: item.mimeType || "text/plain;charset=utf-8" });
+  }
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = String(item.title || "file.txt").replace(/[\\/:*?"<>|]/g, "_");
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(url);
+}
+
 function renderLibrary() {
   const container = $("libraryList");
   if (!container) return;
-
-  container.innerHTML = library.length
-    ? library.map(item => `
-      <div class="dashboard-card">
-        <h3>${escapeHTML(item.title)}</h3>
-        <p>${escapeHTML(item.content)}</p>
-        <button class="secondary-button" data-delete-library="${escapeHTML(item.id)}">
-          Удалить
-        </button>
+  const files = [...library].sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+  container.innerHTML = files.length ? files.map(item => `
+    <div class="dashboard-card" data-library-item="${escapeHTML(item.id)}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <h3 style="margin:0">${escapeHTML(item.title || "Файл без названия")}</h3>
+        <small style="color:var(--muted)">${escapeHTML(String(item.fileType || "Текст").toUpperCase())}</small>
       </div>
-    `).join("")
-    : "<p>Библиотека пуста.</p>";
+      ${String(item.mimeType || "").startsWith("image/") && String(item.content || "").startsWith("data:image/")
+        ? `<img src="${item.content}" alt="${escapeHTML(item.title)}" style="display:block;max-width:100%;max-height:220px;object-fit:contain;border-radius:10px;margin-top:12px">`
+        : `<p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:hidden">${escapeHTML(String(item.content || "Нет содержимого").slice(0, 900))}</p>`}
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="secondary-button" data-open-library-file="${escapeHTML(item.id)}" type="button">Открыть</button>
+        <button class="secondary-button" data-download-library="${escapeHTML(item.id)}" type="button">Скачать</button>
+        <button class="secondary-button" data-delete-library="${escapeHTML(item.id)}" type="button">Удалить</button>
+      </div>
+    </div>
+  `).join("") : "<p>Библиотека пуста. Созданные сайты и их файлы будут появляться здесь автоматически.</p>";
 
-  container.querySelectorAll("[data-delete-library]").forEach(button => {
-    button.addEventListener("click", () => {
-      library = library.filter(item => item.id !== button.dataset.deleteLibrary);
+  container.querySelectorAll("[data-open-library-file]").forEach(button => button.addEventListener("click", () => {
+    openLibraryFile(button.dataset.openLibraryFile);
+  }));
+  container.querySelectorAll("[data-download-library]").forEach(button => button.addEventListener("click", () => {
+    const item = library.find(entry => String(entry.id) === button.dataset.downloadLibrary);
+    if (item) downloadLibraryFile(item);
+  }));
+  container.querySelectorAll("[data-delete-library]").forEach(button => button.addEventListener("click", async () => {
+    const id = button.dataset.deleteLibrary;
+    try {
+      if (library.some(item => String(item.id) === id && item.serverBacked)) {
+        await api(`/api/library/files/${encodeURIComponent(id)}`, { method: "DELETE" });
+      }
+      library = library.filter(item => String(item.id) !== id);
       saveLocal();
       renderLibrary();
-    });
-  });
+    } catch (error) { toast("Не удалось удалить файл: " + error.message); }
+  }));
 }
 
 function addLibraryItem() {
@@ -3384,7 +3594,9 @@ function addLibraryItem() {
 
     if (!title || !content) return toast("Заполни оба поля.");
 
-    library.push({ id: makeId(), title, content });
+    const item = { id: makeId(), title, content, fileType: "txt", mimeType: "text/plain", serverBacked: false };
+    library.push(item);
+    saveLibraryFile(item).catch(error => console.warn("Не удалось сохранить материал в Supabase:", error.message));
     saveLocal();
     closeModal();
     renderLibrary();
