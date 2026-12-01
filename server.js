@@ -50,9 +50,20 @@ app.get("/style.css", (req, res) => {
   res.type("text/css").sendFile(path.join(__dirname, "style.css"));
 });
 
-// The favicon is optional; do not turn a missing icon into a server error.
-app.get("/favicon.png", (req, res) => {
-  res.sendStatus(204);
+// Pinsk favicon — served as a real SVG icon. The PNG path redirects for
+// compatibility with the existing index.html link.
+app.get("/favicon.png", (req, res) => res.redirect(302, "/favicon.svg"));
+app.get("/favicon.svg", (req, res) => {
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.type("image/svg+xml").send(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">' +
+    '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1">' +
+    '<stop stop-color="#a99aff"/><stop offset="1" stop-color="#7057e8"/>' +
+    '</linearGradient></defs><rect width="64" height="64" rx="16" fill="#17171f"/>' +
+    '<path d="M17 49V15h17c10 0 16 5 16 14S44 43 34 43H27v6z" fill="url(#g)"/>' +
+    '<path d="M27 23v12h7c4 0 7-2 7-6s-3-6-7-6z" fill="#17171f"/>' +
+    '</svg>'
+  );
 });
 // Pinsk uses the free-tier Gemini Flash-Lite model for chat and visual input.
 // This explicit selection prevents an old Render variable from silently
@@ -2165,9 +2176,10 @@ function limitsFor(user) {
   return LIMITS[user.role] || LIMITS.FREE;
 }
 
-// Website generation: FREE gets 10 successful sites for the lifetime of the
-// account and a 300-second (5-minute) cooldown between starts. PRO/OWNER have no count
-// limit and no cooldown. A short lock still prevents simultaneous duplicate runs.
+// Website generation: EVERY plan (FREE, PRO and OWNER) has a strict
+// 300-second (5-minute) cooldown. FREE additionally has a lifetime limit
+// of 10 successful sites; PRO/OWNER have no total-count limit.
+// Timestamps are Unix seconds to match the existing INTEGER database column.
 async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
   const role = String(user?.role || "FREE").toUpperCase();
@@ -2186,7 +2198,7 @@ async function reserveWebsiteGeneration(user) {
         generation_in_progress = TRUE
     WHERE user_id = $1
       AND (generation_in_progress = FALSE OR last_started_at < $2 - 300)
-      AND ($3::BOOLEAN = TRUE OR last_started_at = 0 OR last_started_at <= $2 - 300)
+      AND (last_started_at = 0 OR last_started_at <= $2 - 300)
       AND ($3::BOOLEAN = TRUE OR generated_count < 10)
     RETURNING generated_count
   `, [userId, now, unlimited]);
@@ -2439,6 +2451,52 @@ function normalizeSearchResult(item) {
 // DATA ANALYSIS — FILES (including scanned PDFs)
 // ==========================================
 
+// ==========================================
+// GROQ DATA ANALYSIS — DOCUMENTS, TABLES AND IMAGES
+// ==========================================
+
+async function askGroqForAnalysis(messages, vision = false) {
+  const apiKey = String(process.env.GROQ_API_KEY || "").trim();
+  if (!apiKey) {
+    const error = new Error("Не задан GROQ_API_KEY в переменных окружения Render.");
+    error.status = 503;
+    throw error;
+  }
+
+  const model = vision ? "qwen/qwen3.8-27b" : "openai/gpt-oss-120b";
+  const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${apiKey}`,
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify({
+      model,
+      messages,
+      temperature: 0.2,
+      max_completion_tokens: vision ? 12000 : 16000
+    }),
+    signal: AbortSignal.timeout(180000)
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const message = data?.error?.message || `Groq API вернул HTTP ${response.status}`;
+    const error = new Error(message);
+    error.status = response.status;
+    console.error("Groq data analysis API error:", response.status, message);
+    throw error;
+  }
+
+  const answer = data?.choices?.[0]?.message?.content;
+  if (!answer || !String(answer).trim()) {
+    const error = new Error("Groq не вернул результат анализа.");
+    error.status = 502;
+    throw error;
+  }
+  return String(answer).trim();
+}
+
 app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
 
@@ -2451,88 +2509,81 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
     if (!file) {
       return res.status(400).json({ error: "Сначала выбери файл для анализа." });
     }
-
     if (question.length > 5000) {
-      return res.status(400).json({
-        error: "Вопрос слишком длинный (максимум 5000 символов)."
-      });
+      return res.status(400).json({ error: "Вопрос слишком длинный (максимум 5000 символов)." });
     }
 
     const extension = path.extname(file.originalname).toLowerCase();
-    let content;
+    const fileName = safeFileName(file.originalname);
+    const systemPrompt =
+      "Ты — аналитик данных Pinsk AI. Внимательно анализируй только переданный файл и вопрос. " +
+      "Не выдумывай значения. Для таблиц считай итоги и сравнения, отмечай закономерности, " +
+      "аномалии и пропуски. Для документов дай резюме, ключевые факты и выводы. " +
+      "Если данных недостаточно или часть файла не читается, прямо сообщи об этом. " +
+      "Отвечай по-русски, если пользователь не попросил другой язык.";
 
-    if (extension === ".pdf") {
-      // Send the original PDF to Gemini. This supports both text PDFs and
-      // scanned/image-only PDFs, unlike text extraction alone.
-      const header = file.buffer.subarray(0, 5).toString("ascii");
-      if (header !== "%PDF-") {
-        return res.status(422).json({
-          error: "Файл не распознан как PDF. Возможно, он повреждён или имеет неверное расширение."
-        });
-      }
-
-      content = [
+    let answer;
+    if (isImage(file)) {
+      // Normalize supported image formats to JPEG and send as a data URL to Groq Vision.
+      const imageBuffer = await sharp(file.buffer, { animated: false })
+        .rotate()
+        .resize({ width: 2400, height: 2400, fit: "inside", withoutEnlargement: true })
+        .jpeg({ quality: 88 })
+        .toBuffer();
+      const imageUrl = `data:image/jpeg;base64,${imageBuffer.toString("base64")}`;
+      answer = await askGroqForAnalysis([
+        { role: "system", content: systemPrompt },
         {
-          type: "text",
-          text:
-            `Проанализируй прикреплённый PDF-файл «${safeFileName(file.originalname)}».\n` +
-            `Задача пользователя: ${question}\n\n` +
-            "Изучи все доступные страницы, включая отсканированные страницы и таблицы. " +
-            "Если часть текста или страниц невозможно прочитать, укажи это. " +
-            "Не выдумывай данные. Ответь структурированно на русском языке."
-        },
-        {
-          type: "file_data",
-          file_data: {
-            url: `data:application/pdf;base64,${file.buffer.toString("base64")}`
-          }
+          role: "user",
+          content: [
+            { type: "text", text: `Проанализируй изображение «${fileName}». Задача: ${question}. Распознай видимый текст, таблицы, графики и важные детали.` },
+            { type: "image_url", image_url: { url: imageUrl } }
+          ]
         }
-      ];
-    } else if (isImage(file)) {
-      return res.status(415).json({
-        error: "Для этого обработчика пока поддерживается PDF и документы с извлекаемым текстом."
-      });
+      ], true);
     } else {
-      const extractedText = await extractFileText(file);
+      let extractedText = await extractFileText(file);
+      if (extension === ".pdf") {
+        const header = file.buffer.subarray(0, 5).toString("ascii");
+        if (header !== "%PDF-") {
+          return res.status(422).json({ error: "Файл не распознан как PDF или повреждён." });
+        }
+        if (!String(extractedText || "").trim()) {
+          return res.status(422).json({
+            error: "В PDF не найден выделяемый текст. Похоже, это скан: для такого PDF сначала требуется OCR-распознавание страниц."
+          });
+        }
+      }
       if (!String(extractedText || "").trim()) {
-        return res.status(422).json({
-          error: "В файле не найден текст для анализа."
-        });
+        return res.status(422).json({ error: "В файле не найден текст для анализа." });
       }
 
-      content =
-        `Проанализируй содержимое файла «${safeFileName(file.originalname)}».\n\n` +
-        `Задача пользователя: ${question}\n\nСОДЕРЖИМОЕ ФАЙЛА:\n` +
-        String(extractedText).slice(0, 120000) +
-        "\n\nДай структурированный ответ: краткое резюме, ключевые данные, закономерности, проблемы и выводы. Не выдумывай отсутствующие значения.";
+      // Keep a generous but bounded payload for large office documents and logs.
+      extractedText = String(extractedText).slice(0, 180000);
+      answer = await askGroqForAnalysis([
+        { role: "system", content: systemPrompt },
+        {
+          role: "user",
+          content:
+            `Проанализируй файл «${fileName}».\nЗадача пользователя: ${question}\n\n` +
+            `СОДЕРЖИМОЕ ФАЙЛА:\n${extractedText}\n\n` +
+            "Сформируй структурированный ответ с резюме, ключевыми данными, расчётами, закономерностями, проблемами и выводами."
+        }
+      ], false);
     }
 
-    const answer = await askAI([
-      {
-        role: "system",
-        content:
-          "Ты — аналитик данных Pinsk AI. Анализируй только предоставленный файл и вопрос пользователя. " +
-          "Не выдумывай отсутствующие значения. Если данные нечёткие или недостаточны, прямо укажи это. " +
-          "Отвечай на русском языке, если пользователь не попросил другой язык."
-      },
-      { role: "user", content }
-    ]);
-
-    return res.json({
-      success: true,
-      answer,
-      fileName: safeFileName(file.originalname)
-    });
+    return res.json({ success: true, answer, fileName, provider: "Groq" });
   } catch (error) {
-    console.error("Data analysis error:", error.stack || error.message);
+    console.error("Groq data analysis error:", error.stack || error.message);
     const status = Number(error.status) >= 400 && Number(error.status) < 600
       ? Number(error.status)
       : 500;
-
     return res.status(status).json({
-      error: status === 503 || status === 429
-        ? "Gemini временно перегружен или все API-ключи заняты. Попробуй ещё раз."
-        : (error.message || "Не удалось выполнить анализ файла.")
+      error: status === 429
+        ? "Groq временно ограничил запросы. Подожди немного и повтори анализ."
+        : status === 503 && /GROQ_API_KEY/.test(error.message)
+          ? error.message
+          : (error.message || "Не удалось выполнить анализ файла через Groq.")
     });
   }
 });
@@ -4569,4 +4620,3 @@ initializeDatabase()
       process.exit(1);
     });
   });
-
