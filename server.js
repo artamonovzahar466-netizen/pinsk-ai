@@ -3763,120 +3763,101 @@ async function generateCloudflareImage(prompt) {
 }
 
 // ==========================================
-// GEMINI — IMAGE-TO-IMAGE EDITING
+// CLOUDFLARE WORKERS AI — IMAGE EDITING
+// FLUX.1 KONTEXT PRO (image-to-image)
 // ==========================================
 
-const IMAGE_EDIT_MODEL = "gemini-2.5-flash-image";
+const IMAGE_EDIT_MODEL = "black-forest-labs/flux-1-kontext-pro";
 
-async function generateGeminiEditedImage(imageBuffer, prompt) {
+async function generateCloudflareEditedImage(imageBuffer, prompt) {
+  const apiToken = String(process.env.CLOUDFLARE_API_TOKEN || "").trim();
+  const accountId = String(CLOUDFLARE_ACCOUNT_ID || "").trim();
+
+  if (!apiToken || !accountId) {
+    const error = new Error(
+      !apiToken
+        ? "CLOUDFLARE_API_TOKEN не настроен в Render."
+        : "CLOUDFLARE_ACCOUNT_ID не настроен в Render."
+    );
+    error.status = 503;
+    throw error;
+  }
+
+  // Normalize all supported uploads to a manageable JPEG before sending to Flux.
   const normalizedImage = await sharp(imageBuffer, { animated: false })
     .rotate()
-    .resize({
-      width: 2048,
-      height: 2048,
-      fit: "inside",
-      withoutEnlargement: true
-    })
-    .jpeg({ quality: 90 })
+    .resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 90, mozjpeg: true })
     .toBuffer();
 
-  const imageBase64 = normalizedImage.toString("base64");
+  const inputImage = `data:image/jpeg;base64,${normalizedImage.toString("base64")}`;
+  const endpoint =
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${IMAGE_EDIT_MODEL}`;
 
-  return executeWithKeyRotation(
-    pool,
-    async (apiKey, { signal }) => {
-      const response = await fetchGeminiWithRetry(
-        `https://generativelanguage.googleapis.com/v1beta/models/${IMAGE_EDIT_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            contents: [{
-              role: "user",
-              parts: [
-                {
-                  inlineData: {
-                    mimeType: "image/jpeg",
-                    data: imageBase64
-                  }
-                },
-                {
-                  text:
-                    "Отредактируй предоставленное исходное изображение по инструкции. " +
-                    "Сохрани исходную композицию, узнаваемость объектов и все детали, " +
-                    "которые пользователь не просил менять. Не создавай просто похожую новую картинку. " +
-                    "Верни именно отредактированное изображение. Инструкция: " +
-                    String(prompt).slice(0, 1500)
-                }
-              ]
-            }],
-            generationConfig: {
-              responseModalities: ["TEXT", "IMAGE"]
-            }
-          }),
-          signal
-        }
-      );
-
-      const data = await response.json().catch(() => ({}));
-
-      if (!response.ok) {
-        const error = new Error(
-          data?.error?.message ||
-          `Gemini Image API вернул HTTP ${response.status}`
-        );
-        error.status = response.status;
-        throw error;
-      }
-
-      const parts = data?.candidates?.[0]?.content?.parts || [];
-      const imagePart = parts.find(part =>
-        part?.inlineData?.data || part?.inline_data?.data
-      );
-
-      const imageData =
-        imagePart?.inlineData?.data ||
-        imagePart?.inline_data?.data ||
-        "";
-
-      const mimeType =
-        imagePart?.inlineData?.mimeType ||
-        imagePart?.inline_data?.mime_type ||
-        "image/png";
-
-      if (!imageData) {
-        const textAnswer = parts
-          .filter(part => typeof part.text === "string")
-          .map(part => part.text)
-          .join("\n")
-          .trim();
-
-        const error = new Error(
-          textAnswer
-            ? `Gemini не вернул изображение: ${textAnswer.slice(0, 500)}`
-            : "Gemini не вернул отредактированное изображение. Попробуй уточнить команду."
-        );
-        error.status = 502;
-        throw error;
-      }
-
-      const outputBuffer = Buffer.from(imageData, "base64");
-      if (!outputBuffer.length || outputBuffer.length > 20 * 1024 * 1024) {
-        throw new Error("Gemini вернул изображение некорректного размера.");
-      }
-
-      return {
-        mimeType: /^image\//i.test(mimeType) ? mimeType : "image/png",
-        data: imageData,
-        text: parts
-          .filter(part => typeof part.text === "string")
-          .map(part => part.text)
-          .join("\n")
-          .trim()
-      };
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${apiToken}`,
+      "Content-Type": "application/json"
     },
-    { maxAttempts: 5 }
-  );
+    body: JSON.stringify({
+      prompt:
+        "Edit the supplied image according to the user's instruction. " +
+        "Preserve the original composition, identity, objects and all details " +
+        "the user did not ask to change. Make only the requested changes. " +
+        "User instruction: " + String(prompt).slice(0, 1500),
+      input_image: inputImage,
+      output_format: "png",
+      prompt_upsampling: true
+    }),
+    signal: AbortSignal.timeout(240000)
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data?.success === false) {
+    const providerError = data?.errors?.map(item => item.message).join("; ") ||
+      data?.error?.message || `Cloudflare Flux Kontext HTTP ${response.status}`;
+    console.error("Cloudflare Flux image editing error:", providerError);
+    const error = new Error(providerError);
+    error.status = response.status || 502;
+    throw error;
+  }
+
+  const output = data?.result?.image || data?.result?.output || data?.image;
+  if (typeof output !== "string" || !output) {
+    throw new Error("Cloudflare Flux не вернул отредактированное изображение.");
+  }
+
+  let outputBuffer;
+  let mimeType = "image/png";
+  if (/^data:image\//i.test(output)) {
+    const match = output.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+    if (!match) throw new Error("Cloudflare Flux вернул изображение в неизвестном формате.");
+    mimeType = match[1];
+    outputBuffer = Buffer.from(match[2], "base64");
+  } else if (/^https:\/\//i.test(output)) {
+    const imageResponse = await fetch(output, { signal: AbortSignal.timeout(60000) });
+    if (!imageResponse.ok) {
+      throw new Error(`Не удалось получить результат Flux (HTTP ${imageResponse.status}).`);
+    }
+    mimeType = imageResponse.headers.get("content-type")?.split(";")[0] || "image/png";
+    outputBuffer = Buffer.from(await imageResponse.arrayBuffer());
+  } else {
+    // Some Workers AI responses return raw base64 without a data URI.
+    outputBuffer = Buffer.from(output, "base64");
+  }
+
+  if (!outputBuffer?.length || outputBuffer.length > 20 * 1024 * 1024) {
+    throw new Error("Cloudflare Flux вернул изображение некорректного размера.");
+  }
+
+  // Return PNG consistently to the existing frontend and Library saver.
+  const pngBuffer = await sharp(outputBuffer).png().toBuffer();
+  return {
+    mimeType: "image/png",
+    data: pngBuffer.toString("base64"),
+    text: "Изображение отредактировано с помощью Cloudflare FLUX.1 Kontext Pro."
+  };
 }
 
 app.post(
@@ -3895,28 +3876,16 @@ app.post(
           error: "Загрузи исходное изображение в формате PNG, JPG, WEBP или GIF."
         });
       }
-
       if (!prompt) {
-        return res.status(400).json({
-          error: "Напиши, что нужно изменить на изображении."
-        });
+        return res.status(400).json({ error: "Напиши, что нужно изменить на изображении." });
       }
-
       if (prompt.length > 1500) {
-        return res.status(400).json({
-          error: "Команда редактирования не должна превышать 1500 символов."
-        });
+        return res.status(400).json({ error: "Команда редактирования не должна превышать 1500 символов." });
       }
 
       const limits = limitsFor(req.user);
       if (limits.images !== Infinity) {
-        reserved = await reserveCounter(
-          req.user.id,
-          "images",
-          1,
-          limits.images
-        );
-
+        reserved = await reserveCounter(req.user.id, "images", 1, limits.images);
         if (!reserved) {
           const usage = await getUsage(req.user.id);
           return res.status(429).json({
@@ -3928,7 +3897,7 @@ app.post(
         }
       }
 
-      const edited = await generateGeminiEditedImage(file.buffer, prompt);
+      const edited = await generateCloudflareEditedImage(file.buffer, prompt);
       reserved = false;
 
       return res.json({
@@ -3936,36 +3905,27 @@ app.post(
         model: IMAGE_EDIT_MODEL,
         image: `data:${edited.mimeType};base64,${edited.data}`,
         mimeType: edited.mimeType,
-        text: edited.text || "Изображение отредактировано.",
+        text: edited.text,
         usage: await getUsage(req.user.id)
       });
-
     } catch (error) {
-      console.error(
-        "Pinsk AI image editing error:",
-        error.stack || error.message
-      );
-
+      console.error("Pinsk AI image editing error:", error.stack || error.message);
       if (reserved) {
-        await releaseCounter(req.user.id, "images", 1)
-          .catch(() => {});
+        await releaseCounter(req.user.id, "images", 1).catch(() => {});
       }
-
       const status = [400, 401, 403, 413, 429, 502, 503, 504].includes(Number(error.status))
         ? Number(error.status)
         : 500;
-
       return res.status(status).json({
         error: status === 429
-          ? "Gemini временно ограничил запросы. Подожди немного и повтори редактирование."
+          ? "Cloudflare временно ограничил запросы. Подожди немного и повтори редактирование."
           : status === 503
-            ? "Gemini временно недоступен. Попробуй ещё раз позже."
-            : (error.message || "Не удалось отредактировать изображение.")
+            ? (error.message || "Cloudflare Workers AI временно недоступен. Проверь настройки Render.")
+            : (error.message || "Не удалось отредактировать изображение через Cloudflare Flux.")
       });
     }
   }
 );
-
 
 
 async function imageGenerationHandler(req, res) {
