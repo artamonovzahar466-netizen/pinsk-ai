@@ -3,13 +3,6 @@
 
 
 
-
-
-
-
-
-
-
 "use strict";
 
 const express = require("express");
@@ -3723,13 +3716,7 @@ async function generateCloudflareImage(prompt) {
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        prompt: (
-          "Create a polished, professional-quality image. Prioritize a clear visual hierarchy, " +
-          "intentional composition, refined color harmony, believable lighting, crisp subject detail, " +
-          "natural textures, clean edges and a coherent visual style. Avoid accidental clutter, " +
-          "unintended text, distorted objects and inconsistent perspective. Follow the user's brief " +
-          "faithfully; do not add unrelated elements. User brief: " + String(prompt).slice(0, 2048)
-        ).slice(0, 2800),
+        prompt: String(prompt).slice(0, 2048),
         steps: 4
       }),
       signal: AbortSignal.timeout(180000)
@@ -3780,10 +3767,10 @@ async function generateCloudflareImage(prompt) {
 
 // ==========================================
 // CLOUDFLARE WORKERS AI — IMAGE EDITING
-// FLUX.2 KLEIN 9B (direct Workers AI multipart; no AI Gateway credits)
+// FLUX.2 DEV (direct Workers AI multipart; no AI Gateway credits)
 // ==========================================
 
-const IMAGE_EDIT_MODEL = "@cf/black-forest-labs/flux-2-klein-9b";
+const IMAGE_EDIT_MODEL = "@cf/black-forest-labs/flux-2-dev";
 
 async function generateCloudflareEditedImage(imageBuffer, prompt) {
   const apiToken = String(process.env.CLOUDFLARE_API_TOKEN || "").trim();
@@ -3799,7 +3786,7 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
     throw error;
   }
 
-  // FLUX.2 Klein accepts reference images through multipart form data.
+  // FLUX.2 Dev accepts reference images through multipart form data.
   // Cloudflare documents reference images at a maximum of 512x512.
   const metadata = await sharp(imageBuffer, { animated: false }).metadata();
   const normalizedImage = await sharp(imageBuffer, { animated: false })
@@ -3822,12 +3809,9 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
   const form = new FormData();
   form.append(
     "prompt",
-    "Make a polished, professional-quality edit to the supplied image. " +
-      "Use coherent art direction, balanced composition, harmonious colors, " +
-      "natural and consistent lighting, realistic materials, clean edges and " +
-      "crisp details. Preserve the original subject, identity, framing and all " +
-      "details the user did not ask to change. Change only what is requested; " +
-      "do not introduce unrelated objects, text or visual artifacts. " +
+    "Edit the supplied image according to the user's instruction. " +
+      "Preserve the original subject, identity, composition and all details " +
+      "the user did not ask to change. Make only the requested changes. " +
       "User instruction: " + String(prompt).slice(0, 1500)
   );
   form.append(
@@ -3837,6 +3821,7 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
   );
   form.append("width", String(outputWidth));
   form.append("height", String(outputHeight));
+  form.append("steps", "20");
 
   const endpoint =
     `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${IMAGE_EDIT_MODEL}`;
@@ -3854,8 +3839,8 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data?.success === false) {
     const providerError = data?.errors?.map(item => item.message).join("; ") ||
-      data?.error?.message || `Cloudflare Workers AI FLUX.2 Klein HTTP ${response.status}`;
-    console.error("Cloudflare FLUX.2 Klein image editing error:", providerError);
+      data?.error?.message || `Cloudflare Workers AI FLUX.2 Dev HTTP ${response.status}`;
+    console.error("Cloudflare FLUX.2 Dev image editing error:", providerError);
     const error = new Error(providerError);
     error.status = response.status || 502;
     throw error;
@@ -3863,7 +3848,7 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
 
   const output = data?.result?.image || data?.image;
   if (typeof output !== "string" || !output) {
-    throw new Error("Cloudflare Workers AI FLUX.2 Klein не вернул отредактированное изображение.");
+    throw new Error("Cloudflare Workers AI FLUX.2 Dev не вернул отредактированное изображение.");
   }
 
   const outputBuffer = /^data:image\//i.test(output)
@@ -3878,7 +3863,7 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
   return {
     mimeType: "image/png",
     data: pngBuffer.toString("base64"),
-    text: "Изображение отредактировано с помощью Cloudflare FLUX.2 Klein 9B."
+    text: "Изображение отредактировано с помощью Cloudflare FLUX.2 Dev."
   };
 }
 
@@ -3943,7 +3928,7 @@ app.post(
           ? "Cloudflare временно ограничил запросы. Подожди немного и повтори редактирование."
           : status === 503
             ? (error.message || "Cloudflare Workers AI временно недоступен. Проверь настройки Render.")
-            : (error.message || "Не удалось отредактировать изображение через Cloudflare Flux.")
+            : (error.message || "Не удалось отредактировать изображение через Cloudflare FLUX.2 Dev.")
       });
     }
   }
