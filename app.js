@@ -1,5 +1,17 @@
 
 
+
+
+
+
+
+
+
+
+
+
+
+
 "use strict";
 
 /* =========================================
@@ -2357,26 +2369,25 @@ function renderStudio() {
 
   view.innerHTML = `
     <div class="page-content studio-page">
-      <div class="studio-heading"><div><h2>Студия дизайна</h2><p>Создавай изображения, макеты и полноценные сайты с помощью Pinsk AI.</p></div><span class="studio-mark">P</span></div>
+      <div class="studio-heading"><div><span class="studio-eyebrow">PINSK CREATIVE WORKSPACE</span><h2>Студия дизайна</h2><p>Создавай выразительные изображения, редактируй фотографии и собирай сайты в одном пространстве.</p></div><span class="studio-mark">P</span></div>
       <div class="studio-mode-tabs" role="tablist" aria-label="Инструменты студии">
         <button type="button" class="studio-mode-tab ${studioActiveMode === "image" ? "active" : ""}" data-studio-mode="image">✧ Генерация изображений</button>
         <button type="button" class="studio-mode-tab ${studioActiveMode === "website" ? "active" : ""}" data-studio-mode="website">⌘ Создание сайтов</button>
       </div>
       <section class="studio-panel" id="studioImagePanel" ${studioActiveMode !== "image" ? "hidden" : ""}>
-        <div class="studio-panel-heading"><div><h3>Генератор изображений</h3><p>Логотипы, баннеры, обложки, иллюстрации и рекламные материалы.</p></div></div>
-        <form id="studioImageForm" class="studio-prompt-form"><label for="studioImagePrompt">Опиши, какое изображение нужно создать</label><textarea id="studioImagePrompt" maxlength="2048" rows="4" placeholder="Например: минималистичный логотип технологической компании в фиолетовых и чёрных оттенках..."></textarea><div class="studio-form-footer"><span>До 2048 символов</span><button class="primary-button" id="studioImageSubmit" type="submit">✦ Создать изображение</button></div></form>
+        <div class="studio-panel-heading"><div><span class="studio-section-kicker">IMAGE LAB</span><h3>Генератор изображений</h3><p>От идеи до готового визуала: логотипы, постеры, обложки, иллюстрации и рекламные материалы.</p></div><span class="studio-panel-icon" aria-hidden="true">✦</span></div>
+        <form id="studioImageForm" class="studio-prompt-form studio-image-create-form"><label for="studioImagePrompt">Что хочешь увидеть?</label><textarea id="studioImagePrompt" maxlength="2048" rows="4" placeholder="Опиши объект, стиль, настроение, освещение, цвета и детали композиции..."></textarea><div class="studio-prompt-hint"><span class="studio-hint-icon">✧</span><span>Подсказка: чем точнее описание стиля, света, ракурса и деталей, тем ближе результат к твоей задумке.</span></div><div class="studio-form-footer"><span>До 2048 символов</span><button class="primary-button studio-main-action" id="studioImageSubmit" type="submit">✦ Создать изображение</button></div></form>
         <div id="studioImageStatus" class="studio-status" role="status" aria-live="polite"></div><div id="studioImageResult" class="studio-image-result"></div>
-        <section class="studio-ai-refine" style="margin:18px 0;padding:16px;border:1px solid var(--border-color,rgba(255,255,255,.12));border-radius:14px;background:var(--panel-bg,rgba(255,255,255,.035))">
-          <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px"><strong>✦ Pinsk AI — редактирование изображения</strong></div>
-          <p style="margin:0 0 12px;opacity:.75;font-size:13px">Загрузи готовую картинку и напиши, что изменить: добавить объект, заменить фон, убрать деталь или поменять стиль.</p>
-          <form id="studioImageEditForm" style="display:grid;gap:10px">
+        <section class="studio-ai-refine studio-image-edit-card">
+          <div class="studio-edit-heading"><span class="studio-panel-icon" aria-hidden="true">◈</span><div><span class="studio-section-kicker">IMAGE EDITOR</span><strong>Pinsk AI — редактор изображений</strong><p>Меняй фон, добавляй детали и улучшай визуал, сохраняя то, что важно.</p></div></div>
+          <form id="studioImageEditForm" class="studio-image-edit-form">
             <input id="studioImageEditFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
-            <button class="secondary-button" id="studioImageEditChoose" type="button">＋ Загрузить своё изображение</button>
-            <p id="studioImageEditSourceLabel" style="margin:0;opacity:.7;font-size:13px">Выбери изображение выше или нажми «Редактировать» у созданной картинки.</p>
-            <img id="studioImageEditPreview" alt="Предпросмотр исходного изображения" hidden style="display:none;max-width:100%;max-height:320px;object-fit:contain;border-radius:12px">
+            <button class="secondary-button studio-upload-button" id="studioImageEditChoose" type="button"><span>＋</span> Загрузить изображение</button>
+            <p id="studioImageEditSourceLabel" class="studio-source-label">Выбери файл или отправь сюда изображение из истории генерации.</p>
+            <img id="studioImageEditPreview" class="studio-edit-preview" alt="Предпросмотр исходного изображения" hidden>
             <label for="studioImageEditPrompt">Что нужно изменить?</label>
-            <textarea id="studioImageEditPrompt" maxlength="1500" rows="3" placeholder="Например: добавь на задний план горы, сохрани человека и его внешность." required></textarea>
-            <div class="studio-form-footer"><span>До 1500 символов</span><button class="primary-button" id="studioImageEditSubmit" type="submit">✦ Изменить изображение</button></div>
+            <textarea id="studioImageEditPrompt" maxlength="1500" rows="3" placeholder="Например: замени фон на мягкий закатный пейзаж, сохрани человека без изменений." required></textarea>
+            <div class="studio-form-footer"><span>Опиши только те изменения, которые нужны</span><button class="primary-button studio-main-action" id="studioImageEditSubmit" type="submit">✦ Применить изменения</button></div>
           </form>
           <div id="studioImageEditStatus" class="studio-status" role="status" aria-live="polite"></div>
           <div id="studioImageEditResult" class="studio-image-result"></div>
