@@ -1,5 +1,8 @@
 
 
+
+
+
 "use strict";
 
 const express = require("express");
@@ -3790,9 +3793,11 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
     .jpeg({ quality: 90, mozjpeg: true })
     .toBuffer();
 
-  const inputImage = `data:image/jpeg;base64,${normalizedImage.toString("base64")}`;
+  // Workers AI REST API uses the universal /ai/run endpoint.
+  // The model ID and model parameters must be nested in { model, input }.
+  const inputImage = normalizedImage.toString("base64");
   const endpoint =
-    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${IMAGE_EDIT_MODEL}`;
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run`;
 
   const response = await fetch(endpoint, {
     method: "POST",
@@ -3801,14 +3806,17 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
-      prompt:
-        "Edit the supplied image according to the user's instruction. " +
-        "Preserve the original composition, identity, objects and all details " +
-        "the user did not ask to change. Make only the requested changes. " +
-        "User instruction: " + String(prompt).slice(0, 1500),
-      input_image: inputImage,
-      output_format: "png",
-      prompt_upsampling: true
+      model: IMAGE_EDIT_MODEL,
+      input: {
+        prompt:
+          "Edit the supplied image according to the user's instruction. " +
+          "Preserve the original composition, identity, objects and all details " +
+          "the user did not ask to change. Make only the requested changes. " +
+          "User instruction: " + String(prompt).slice(0, 1500),
+        input_image: inputImage,
+        output_format: "png",
+        prompt_upsampling: true
+      }
     }),
     signal: AbortSignal.timeout(240000)
   });
