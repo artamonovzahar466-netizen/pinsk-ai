@@ -2513,12 +2513,15 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
     const fileName = safeFileName(file.originalname);
     const systemPrompt =
       "Ты — аналитик данных Pinsk AI. Внимательно анализируй только переданный файл и вопрос. " +
-      "Не выдумывай значения. Для таблиц считай итоги и сравнения, отмечай закономерности, " +
-      "аномалии и пропуски. Для документов дай резюме, ключевые факты и выводы. " +
+      "Не выдумывай значения. Для таблиц и CSV сначала определи столбцы и типы данных, " +
+      "затем считай подходящие суммы, средние, минимумы, максимумы, количество записей и сравнения; " +
+      "отмечай пропуски, дубликаты, выбросы и закономерности. Не складывай идентификаторы и коды как числа. " +
+      "Для документов дай резюме, ключевые факты и выводы. Для изображений распознавай подписи, таблицы и графики. " +
       "Если данных недостаточно или часть файла не читается, прямо сообщи об этом. " +
       "Отвечай по-русски, если пользователь не попросил другой язык.";
 
     let answer;
+    let analysisProvider = "Groq";
     if (isImage(file)) {
       // Normalize supported image formats to JPEG and send as a data URL to Groq Vision.
       const imageBuffer = await sharp(file.buffer, { animated: false })
@@ -2544,19 +2547,54 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
         if (header !== "%PDF-") {
           return res.status(422).json({ error: "Файл не распознан как PDF или повреждён." });
         }
-        if (!String(extractedText || "").trim()) {
-          return res.status(422).json({
-            error: "В PDF не найден выделяемый текст. Похоже, это скан: для такого PDF сначала требуется OCR-распознавание страниц."
-          });
+        if (String(extractedText || "").trim().length < 40) {
+          // Сканированные PDF не содержат текстового слоя. Передаём сам PDF
+          // в Gemini Vision: модель читает страницы и распознаёт текст (OCR)
+          // без внешних OCR-библиотек и без изменения Node.js runtime.
+          const pdfDataUrl =
+            "data:application/pdf;base64," +
+            file.buffer.toString("base64");
+
+          answer = await askAI([
+            {
+              role: "system",
+              content:
+                systemPrompt +
+                " Это PDF-скан без текстового слоя. Выполни визуальное OCR-распознавание всех доступных страниц. " +
+                "Сохраняй числа, даты, единицы измерения, таблицы и заголовки максимально точно. " +
+                "После распознавания выполни анализ по вопросу пользователя. " +
+                "Если страница нечитаема, укажи её номер и не додумывай данные."
+            },
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text:
+                    `Проанализируй сканированный PDF «${fileName}».\n` +
+                    `Задача пользователя: ${question}\n` +
+                    "Сначала распознай содержимое страниц, затем дай структурированный анализ, расчёты и выводы."
+                },
+                {
+                  type: "file_data",
+                  file_data: { url: pdfDataUrl }
+                }
+              ]
+            }
+          ]);
+
+          analysisProvider = "Gemini Vision OCR";
         }
       }
-      if (!String(extractedText || "").trim()) {
+      if (!String(extractedText || "").trim() && !answer) {
         return res.status(422).json({ error: "В файле не найден текст для анализа." });
       }
 
-      // Keep a generous but bounded payload for large office documents and logs.
-      extractedText = String(extractedText).slice(0, 180000);
-      answer = await askGroqForAnalysis([
+      // If PDF OCR above produced an answer, do not send an empty text payload to Groq.
+      if (!answer) {
+        // Keep a generous but bounded payload for large office documents and logs.
+        extractedText = String(extractedText).slice(0, 180000);
+        answer = await askGroqForAnalysis([
         { role: "system", content: systemPrompt },
         {
           role: "user",
@@ -2565,10 +2603,11 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
             `СОДЕРЖИМОЕ ФАЙЛА:\n${extractedText}\n\n` +
             "Сформируй структурированный ответ с резюме, ключевыми данными, расчётами, закономерностями, проблемами и выводами."
         }
-      ], false);
+        ], false);
+      }
     }
 
-    return res.json({ success: true, answer, fileName, provider: "Groq" });
+    return res.json({ success: true, answer, fileName, provider: analysisProvider });
   } catch (error) {
     console.error("Groq data analysis error:", error.stack || error.message);
     const status = Number(error.status) >= 400 && Number(error.status) < 600
@@ -2576,10 +2615,10 @@ app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
       : 500;
     return res.status(status).json({
       error: status === 429
-        ? "Groq временно ограничил запросы. Подожди немного и повтори анализ."
+        ? "ИИ временно ограничил запросы. Подожди немного и повтори анализ."
         : status === 503 && /GROQ_API_KEY/.test(error.message)
           ? error.message
-          : (error.message || "Не удалось выполнить анализ файла через Groq.")
+          : (error.message || "Не удалось выполнить анализ файла.")
     });
   }
 });
@@ -2982,7 +3021,7 @@ async function askAI(messages, externalSignal = null) {
 
   // Give website code enough room to return complete HTML, CSS and JS.
   // Normal chat keeps its previous limit.
-  const maxOutputTokens = isDesignStudio ? 32768 : 2048;
+  const maxOutputTokens = isDesignStudio ? 32768 : (hasVisualInput ? 8192 : 2048);
 
   return executeWithKeyRotation(
     pool,
@@ -3706,6 +3745,211 @@ async function generateCloudflareImage(prompt) {
     text: ""
   };
 }
+
+// ==========================================
+// GEMINI — IMAGE-TO-IMAGE EDITING
+// ==========================================
+
+const IMAGE_EDIT_MODEL = "gemini-2.5-flash-image";
+
+async function generateGeminiEditedImage(imageBuffer, prompt) {
+  const normalizedImage = await sharp(imageBuffer, { animated: false })
+    .rotate()
+    .resize({
+      width: 2048,
+      height: 2048,
+      fit: "inside",
+      withoutEnlargement: true
+    })
+    .jpeg({ quality: 90 })
+    .toBuffer();
+
+  const imageBase64 = normalizedImage.toString("base64");
+
+  return executeWithKeyRotation(
+    pool,
+    async (apiKey, { signal }) => {
+      const response = await fetchGeminiWithRetry(
+        `https://generativelanguage.googleapis.com/v1beta/models/${IMAGE_EDIT_MODEL}:generateContent?key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            contents: [{
+              role: "user",
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: "image/jpeg",
+                    data: imageBase64
+                  }
+                },
+                {
+                  text:
+                    "Отредактируй предоставленное исходное изображение по инструкции. " +
+                    "Сохрани исходную композицию, узнаваемость объектов и все детали, " +
+                    "которые пользователь не просил менять. Не создавай просто похожую новую картинку. " +
+                    "Верни именно отредактированное изображение. Инструкция: " +
+                    String(prompt).slice(0, 1500)
+                }
+              ]
+            }],
+            generationConfig: {
+              responseModalities: ["TEXT", "IMAGE"]
+            }
+          }),
+          signal
+        }
+      );
+
+      const data = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        const error = new Error(
+          data?.error?.message ||
+          `Gemini Image API вернул HTTP ${response.status}`
+        );
+        error.status = response.status;
+        throw error;
+      }
+
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const imagePart = parts.find(part =>
+        part?.inlineData?.data || part?.inline_data?.data
+      );
+
+      const imageData =
+        imagePart?.inlineData?.data ||
+        imagePart?.inline_data?.data ||
+        "";
+
+      const mimeType =
+        imagePart?.inlineData?.mimeType ||
+        imagePart?.inline_data?.mime_type ||
+        "image/png";
+
+      if (!imageData) {
+        const textAnswer = parts
+          .filter(part => typeof part.text === "string")
+          .map(part => part.text)
+          .join("\n")
+          .trim();
+
+        const error = new Error(
+          textAnswer
+            ? `Gemini не вернул изображение: ${textAnswer.slice(0, 500)}`
+            : "Gemini не вернул отредактированное изображение. Попробуй уточнить команду."
+        );
+        error.status = 502;
+        throw error;
+      }
+
+      const outputBuffer = Buffer.from(imageData, "base64");
+      if (!outputBuffer.length || outputBuffer.length > 20 * 1024 * 1024) {
+        throw new Error("Gemini вернул изображение некорректного размера.");
+      }
+
+      return {
+        mimeType: /^image\//i.test(mimeType) ? mimeType : "image/png",
+        data: imageData,
+        text: parts
+          .filter(part => typeof part.text === "string")
+          .map(part => part.text)
+          .join("\n")
+          .trim()
+      };
+    },
+    { maxAttempts: 5 }
+  );
+}
+
+app.post(
+  "/api/images/edit",
+  auth,
+  upload.single("image"),
+  async (req, res) => {
+    let reserved = false;
+
+    try {
+      const file = req.file;
+      const prompt = String(req.body?.prompt || "").trim();
+
+      if (!file || !isImage(file)) {
+        return res.status(400).json({
+          error: "Загрузи исходное изображение в формате PNG, JPG, WEBP или GIF."
+        });
+      }
+
+      if (!prompt) {
+        return res.status(400).json({
+          error: "Напиши, что нужно изменить на изображении."
+        });
+      }
+
+      if (prompt.length > 1500) {
+        return res.status(400).json({
+          error: "Команда редактирования не должна превышать 1500 символов."
+        });
+      }
+
+      const limits = limitsFor(req.user);
+      if (limits.images !== Infinity) {
+        reserved = await reserveCounter(
+          req.user.id,
+          "images",
+          1,
+          limits.images
+        );
+
+        if (!reserved) {
+          const usage = await getUsage(req.user.id);
+          return res.status(429).json({
+            error: "Дневной лимит изображений исчерпан.",
+            code: "IMAGE_LIMIT_REACHED",
+            used: usage.images,
+            limit: limits.images
+          });
+        }
+      }
+
+      const edited = await generateGeminiEditedImage(file.buffer, prompt);
+      reserved = false;
+
+      return res.json({
+        success: true,
+        model: IMAGE_EDIT_MODEL,
+        image: `data:${edited.mimeType};base64,${edited.data}`,
+        mimeType: edited.mimeType,
+        text: edited.text || "Изображение отредактировано.",
+        usage: await getUsage(req.user.id)
+      });
+
+    } catch (error) {
+      console.error(
+        "Pinsk AI image editing error:",
+        error.stack || error.message
+      );
+
+      if (reserved) {
+        await releaseCounter(req.user.id, "images", 1)
+          .catch(() => {});
+      }
+
+      const status = [400, 401, 403, 413, 429, 502, 503, 504].includes(Number(error.status))
+        ? Number(error.status)
+        : 500;
+
+      return res.status(status).json({
+        error: status === 429
+          ? "Gemini временно ограничил запросы. Подожди немного и повтори редактирование."
+          : status === 503
+            ? "Gemini временно недоступен. Попробуй ещё раз позже."
+            : (error.message || "Не удалось отредактировать изображение.")
+      });
+    }
+  }
+);
+
 
 
 async function imageGenerationHandler(req, res) {
