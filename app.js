@@ -2338,8 +2338,9 @@ function renderStudio() {
           <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px"><strong>✦ Pinsk AI — редактирование изображения</strong></div>
           <p style="margin:0 0 12px;opacity:.75;font-size:13px">Загрузи готовую картинку и напиши, что изменить: добавить объект, заменить фон, убрать деталь или поменять стиль.</p>
           <form id="studioImageEditForm" style="display:grid;gap:10px">
-            <label for="studioImageEditFile">Исходное изображение</label>
-            <input id="studioImageEditFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" required>
+            <input id="studioImageEditFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+            <button class="secondary-button" id="studioImageEditChoose" type="button">＋ Загрузить своё изображение</button>
+            <p id="studioImageEditSourceLabel" style="margin:0;opacity:.7;font-size:13px">Выбери изображение выше или нажми «Редактировать» у созданной картинки.</p>
             <img id="studioImageEditPreview" alt="Предпросмотр исходного изображения" hidden style="display:none;max-width:100%;max-height:320px;object-fit:contain;border-radius:12px">
             <label for="studioImageEditPrompt">Что нужно изменить?</label>
             <textarea id="studioImageEditPrompt" maxlength="1500" rows="3" placeholder="Например: добавь на задний план горы, сохрани человека и его внешность." required></textarea>
@@ -2348,6 +2349,7 @@ function renderStudio() {
           <div id="studioImageEditStatus" class="studio-status" role="status" aria-live="polite"></div>
           <div id="studioImageEditResult" class="studio-image-result"></div>
         </section>
+        <section class="studio-history-panel" id="studioImageHistoryPanel"><h3>История изображений</h3><p>Созданные и отредактированные изображения.</p><div id="studioImageHistoryList"></div></section>
       </section>
       <section class="studio-panel" id="studioWebsitePanel" ${studioActiveMode !== "website" ? "" : ""} ${studioActiveMode !== "website" ? "hidden" : ""}>
         <div class="studio-panel-heading"><div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div></div>
@@ -2388,16 +2390,24 @@ function renderStudio() {
     $("studioWebsiteStatus").textContent = studioWebsiteTask.error || "Не удалось создать сайт.";
   }
   const modeButtons = view.querySelectorAll("[data-studio-mode]");
+  const updateStudioModePanels = () => {
+    $("studioImagePanel").hidden = studioActiveMode !== "image";
+    $("studioWebsitePanel").hidden = studioActiveMode !== "website";
+    if ($("studioHistoryPanel")) $("studioHistoryPanel").hidden = studioActiveMode !== "website";
+    if ($("studioImageHistoryPanel")) $("studioImageHistoryPanel").hidden = studioActiveMode !== "image";
+  };
+  updateStudioModePanels();
   modeButtons.forEach(button => button.addEventListener("click", () => {
     studioActiveMode = button.dataset.studioMode;
     modeButtons.forEach(item => item.classList.toggle("active", item === button));
-    $("studioImagePanel").hidden = studioActiveMode !== "image";
-    $("studioWebsitePanel").hidden = studioActiveMode !== "website";
+    updateStudioModePanels();
     saveStudioState();
   }));
+  renderStudioImageHistory();
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
   $("studioImageEditForm")?.addEventListener("submit", editStudioImage);
   $("studioImageEditFile")?.addEventListener("change", previewStudioImageEdit);
+  $("studioImageEditChoose")?.addEventListener("click", () => $("studioImageEditFile")?.click());
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
   $("studioAiRefineForm")?.addEventListener("submit", refineStudioWebsite);
   ["studioWebsitePrompt", "studioImagePrompt", "studioAiRefinePrompt", "studioImageEditPrompt"].forEach(id => {
@@ -2443,7 +2453,9 @@ function renderStudio() {
   $("studioDownloadCurrent")?.addEventListener("click", downloadStudioCurrentFile);
   $("studioDownloadAll")?.addEventListener("click", downloadStudioProject);
   renderStudioHistory();
+  renderStudioImageHistory();
   saveStudioState();
+  loadLibraryFromServer();
   loadStudioHistoryFromServer();
 }
 
@@ -2497,6 +2509,29 @@ function renderStudioHistory() {
   });
 }
 
+function renderStudioImageHistory() {
+  const list = $("studioImageHistoryList");
+  if (!list) return;
+  const items = [...library].filter(item =>
+    ["design-studio-image", "design-studio-image-edit"].includes(item.metadata?.source) &&
+    String(item.content || "").startsWith("data:image/")
+  ).sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+  if (!items.length) {
+    list.innerHTML = '<p class="studio-history-empty">Пока нет созданных изображений.</p>';
+    return;
+  }
+  list.innerHTML = items.slice(0, 24).map(item => `
+    <div class="studio-history-item" style="align-items:center;gap:12px">
+      <img src="${item.content}" alt="${escapeHTML(item.title || "Изображение")}" style="width:76px;height:64px;object-fit:cover;border-radius:9px;flex:0 0 auto">
+      <div style="min-width:0;flex:1"><strong>${escapeHTML(item.title || "Изображение")}</strong><small style="display:block;color:var(--muted)">${escapeHTML(String(item.metadata?.prompt || "").slice(0, 90))}</small></div>
+      <button type="button" class="secondary-button" data-edit-history-image="${escapeHTML(item.id)}">Редактировать</button>
+    </div>`).join("");
+  list.querySelectorAll("[data-edit-history-image]").forEach(button => button.addEventListener("click", () => {
+    const item = items.find(entry => String(entry.id) === button.dataset.editHistoryImage);
+    if (item) useStudioImageForEditing(item.content, "pinsk-history-image.png");
+  }));
+}
+
 async function generateStudioImage(event) {
   event.preventDefault();
   const prompt = $("studioImagePrompt")?.value.trim() || "";
@@ -2533,12 +2568,13 @@ async function generateStudioImage(event) {
     const source = safeImageSource(data.image || data.imageUrl || data.url);
     if (!source) throw new Error("Сервер не вернул изображение.");
     if (source.startsWith("data:image/")) {
-      saveLibraryFile({
+      await saveLibraryFile({
         id: `studio-image-${stableArtifactHash(source.slice(0, 4000) + source.length)}`,
         title: `Изображение — ${prompt.slice(0, 50) || "Pinsk"}.png`,
         fileType: "png", mimeType: data.mimeType || "image/png", content: source,
         metadata: { source: "design-studio-image", prompt }
-      }).catch(error => console.warn("Не удалось сохранить изображение в Библиотеку:", error.message));
+      });
+      renderStudioImageHistory();
     }
 
     const image = document.createElement("img");
@@ -2670,6 +2706,7 @@ async function useStudioImageForEditing(source, filename = "pinsk-image.png") {
     if (!input) throw new Error("Поле загрузки изображения не найдено.");
     input.files = transfer.files;
     previewStudioImageEdit();
+    if ($("studioImageEditSourceLabel")) $("studioImageEditSourceLabel").textContent = "Исходное изображение готово. Напиши, что нужно изменить.";
 
     $("studioImageEditForm")?.scrollIntoView({
       behavior: "smooth",
@@ -2708,6 +2745,7 @@ function previewStudioImageEdit() {
     preview.src = String(reader.result || "");
     preview.hidden = false;
     preview.style.display = "block";
+    if ($("studioImageEditSourceLabel")) $("studioImageEditSourceLabel").textContent = `Исходное изображение: ${file.name}`;
   };
   reader.onerror = () => {
     $("studioImageEditStatus").textContent = "Не удалось открыть выбранное изображение.";
@@ -2752,12 +2790,13 @@ async function editStudioImage(event) {
     const source = safeImageSource(data.image || "");
     if (!source) throw new Error("ИИ не вернул отредактированное изображение.");
     if (source.startsWith("data:image/")) {
-      saveLibraryFile({
+      await saveLibraryFile({
         id: `studio-edited-image-${stableArtifactHash(source.slice(0, 4000) + source.length)}`,
         title: `Изменённое изображение — ${prompt.slice(0, 45) || "Pinsk"}.png`,
         fileType: "png", mimeType: "image/png", content: source,
         metadata: { source: "design-studio-image-edit", prompt }
-      }).catch(error => console.warn("Не удалось сохранить отредактированное изображение:", error.message));
+      });
+      renderStudioImageHistory();
     }
 
     const image = document.createElement("img");
@@ -3338,7 +3377,18 @@ async function runAnalysis() {
       body: formData
     });
 
-    result.innerHTML = renderMarkdown(data.answer || "Нет результата.");
+    const answer = String(data.answer || "Нет результата.");
+    result.innerHTML = renderMarkdown(answer);
+    const analysisTitle = `Анализ — ${String(file.name || "файл").replace(/[\\/:*?"<>|]/g, "_").slice(0, 90)}`;
+    await saveLibraryFile({
+      id: `analysis-${stableArtifactHash(String(currentUser?.id || currentUser?.email || "user") + file.name + question + answer)}`,
+      title: analysisTitle,
+      fileType: "analysis",
+      mimeType: "text/markdown",
+      content: `# ${analysisTitle}\n\n**Исходный файл:** ${file.name}\n\n**Запрос:** ${question}\n\n## Результат\n\n${answer}`,
+      metadata: { source: "data-analysis", originalFileName: file.name, question }
+    });
+    toast("Результат анализа сохранён в Библиотеке.");
 
   } catch (error) {
     result.textContent = "Ошибка анализа: " + error.message;
@@ -3412,7 +3462,8 @@ async function loadLibraryFromServer() {
     // Older manually-created local notes are migrated to Supabase automatically.
     const legacyLocal = library.filter(item => !item.serverBacked && !byId.has(String(item.id)));
     library = [...byId.values(), ...legacyLocal];
-    renderLibrary();
+    if (currentPage === "library") renderLibrary();
+    if (currentPage === "studio") renderStudioImageHistory();
     for (const item of legacyLocal) {
       await saveLibraryFile({ ...item, fileType: item.fileType || "txt", mimeType: item.mimeType || "text/plain" });
     }
@@ -3439,35 +3490,33 @@ async function saveLibraryFile(file) {
   else library.unshift(saved);
   saveLocal();
   if (currentPage === "library") renderLibrary();
+  if (currentPage === "studio") renderStudioImageHistory();
   return saved;
 }
 
 async function saveWebsiteFilesToLibrary(item) {
   if (!item?.id || !item?.files) return;
   const title = String(item.title || "Созданный сайт").trim();
-  const files = [
-    { ext: "html", mime: "text/html", content: item.files.html || "", label: "HTML" },
-    { ext: "css", mime: "text/css", content: item.files.css || "", label: "CSS" },
-    { ext: "js", mime: "application/javascript", content: item.files.js || "", label: "JavaScript" }
-  ];
-  await Promise.all([
-    ...files.filter(file => file.content).map(file => saveLibraryFile({
-      id: `studio-${item.id}-${file.ext}`,
-      title: `${title}.${file.ext}`,
-      fileType: file.ext,
-      mimeType: file.mime,
-      content: file.content,
-      metadata: { source: "design-studio", siteId: String(item.id), siteTitle: title, label: file.label, prompt: String(item.prompt || "") }
-    })),
-    saveLibraryFile({
-      id: `studio-${item.id}-bundle`,
-      title: `${title}.pinsk-site.json`,
-      fileType: "json",
-      mimeType: "application/json",
-      content: JSON.stringify({ html: item.files.html || "", css: item.files.css || "", js: item.files.js || "" }, null, 2),
-      metadata: { source: "design-studio", siteId: String(item.id), siteTitle: title, bundle: true, prompt: String(item.prompt || "") }
-    })
-  ]);
+  const bundle = {
+    html: String(item.files.html || ""),
+    css: String(item.files.css || ""),
+    js: String(item.files.js || "")
+  };
+  return saveLibraryFile({
+    id: `studio-${item.id}-bundle`,
+    title: title,
+    fileType: "website",
+    mimeType: "application/vnd.pinsk.website+json",
+    content: JSON.stringify(bundle),
+    metadata: {
+      source: "design-studio",
+      siteId: String(item.id),
+      siteTitle: title,
+      bundle: true,
+      fileCount: [bundle.html, bundle.css, bundle.js].filter(Boolean).length,
+      prompt: String(item.prompt || "")
+    }
+  });
 }
 
 function openLibraryFile(fileId) {
@@ -3542,27 +3591,79 @@ async function downloadLibraryFile(item) {
 function renderLibrary() {
   const container = $("libraryList");
   if (!container) return;
-  const files = [...library].sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
-  container.innerHTML = files.length ? files.map(item => `
-    <div class="dashboard-card" data-library-item="${escapeHTML(item.id)}">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
-        <h3 style="margin:0">${escapeHTML(item.title || "Файл без названия")}</h3>
-        <small style="color:var(--muted)">${escapeHTML(String(item.fileType || "Текст").toUpperCase())}</small>
-      </div>
-      ${String(item.mimeType || "").startsWith("image/") && String(item.content || "").startsWith("data:image/")
-        ? `<img src="${item.content}" alt="${escapeHTML(item.title)}" style="display:block;max-width:100%;max-height:220px;object-fit:contain;border-radius:10px;margin-top:12px">`
-        : `<p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:hidden">${escapeHTML(String(item.content || "Нет содержимого").slice(0, 900))}</p>`}
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        <button class="secondary-button" data-open-library-file="${escapeHTML(item.id)}" type="button">Открыть</button>
-        <button class="secondary-button" data-download-library="${escapeHTML(item.id)}" type="button">Скачать</button>
-        <button class="secondary-button" data-delete-library="${escapeHTML(item.id)}" type="button">Удалить</button>
-      </div>
-    </div>
-  `).join("") : "<p>Библиотека пуста. Созданные сайты и их файлы будут появляться здесь автоматически.</p>";
+  const sorted = [...library].sort((a, b) => Number(b.updatedAt || b.createdAt || 0) - Number(a.updatedAt || a.createdAt || 0));
+  const siteGroups = new Map();
+  const entries = [];
+  for (const item of sorted) {
+    if (item.metadata?.source === "design-studio" && item.metadata?.siteId) {
+      const siteId = String(item.metadata.siteId);
+      if (!siteGroups.has(siteId)) siteGroups.set(siteId, []);
+      siteGroups.get(siteId).push(item);
+    } else entries.push({ kind: "file", item });
+  }
+  for (const [siteId, items] of siteGroups) {
+    const bundle = items.find(item => item.metadata?.bundle) || items[0];
+    let bundleData = {};
+    try { bundleData = JSON.parse(bundle.content || "{}"); } catch {}
+    const fileCount = [bundleData.html, bundleData.css, bundleData.js].filter(Boolean).length || items.length;
+    entries.push({ kind: "site", siteId, items, bundle, fileCount, title: bundle.metadata?.siteTitle || bundle.title || "Созданный сайт", updatedAt: Math.max(...items.map(item => Number(item.updatedAt || item.createdAt || 0))) });
+  }
+  entries.sort((a, b) => Number(b.updatedAt || b.item?.updatedAt || b.item?.createdAt || 0) - Number(a.updatedAt || a.item?.updatedAt || a.item?.createdAt || 0));
 
-  container.querySelectorAll("[data-open-library-file]").forEach(button => button.addEventListener("click", () => {
-    openLibraryFile(button.dataset.openLibraryFile);
+  container.innerHTML = entries.length ? entries.map(entry => {
+    if (entry.kind === "site") return `
+      <div class="dashboard-card" data-library-site="${escapeHTML(entry.siteId)}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+          <h3 style="margin:0">${escapeHTML(entry.title)}</h3>
+          <small style="color:var(--muted)">САЙТ · ${entry.fileCount} файла</small>
+        </div>
+        <p style="margin:7px 0 12px;color:var(--muted)">HTML · CSS · JavaScript в одном проекте</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="secondary-button" data-open-library-site="${escapeHTML(entry.siteId)}" type="button">Открыть сайт</button>
+          <button class="secondary-button" data-download-library-site="${escapeHTML(entry.siteId)}" type="button">Скачать комплект</button>
+          <button class="secondary-button" data-delete-library-site="${escapeHTML(entry.siteId)}" type="button">Удалить</button>
+        </div>
+      </div>`;
+    const item = entry.item;
+    return `
+      <div class="dashboard-card" data-library-item="${escapeHTML(item.id)}">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+          <h3 style="margin:0">${escapeHTML(item.title || "Файл без названия")}</h3>
+          <small style="color:var(--muted)">${escapeHTML(String(item.fileType || "Текст").toUpperCase())}</small>
+        </div>
+        ${String(item.mimeType || "").startsWith("image/") && String(item.content || "").startsWith("data:image/")
+          ? `<img src="${item.content}" alt="${escapeHTML(item.title)}" style="display:block;max-width:100%;max-height:180px;object-fit:contain;border-radius:10px;margin-top:10px">`
+          : `<p style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:90px;overflow:hidden">${escapeHTML(String(item.content || "Нет содержимого").slice(0, 420))}</p>`}
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="secondary-button" data-open-library-file="${escapeHTML(item.id)}" type="button">Открыть</button>
+          <button class="secondary-button" data-download-library="${escapeHTML(item.id)}" type="button">Скачать</button>
+          <button class="secondary-button" data-delete-library="${escapeHTML(item.id)}" type="button">Удалить</button>
+        </div>
+      </div>`;
+  }).join("") : "<p>Библиотека пуста. Созданные сайты, изображения и результаты анализа будут появляться здесь автоматически.</p>";
+
+  container.querySelectorAll("[data-open-library-site]").forEach(button => button.addEventListener("click", () => openLibraryWebsite(button.dataset.openLibrarySite)));
+  container.querySelectorAll("[data-download-library-site]").forEach(button => button.addEventListener("click", () => {
+    const items = siteGroups.get(button.dataset.downloadLibrarySite) || [];
+    const bundleItem = items.find(item => item.metadata?.bundle);
+    let bundle = {};
+    if (bundleItem) { try { bundle = JSON.parse(bundleItem.content || "{}"); } catch {} }
+    else for (const item of items) {
+      const ext = String(item.fileType || "").toLowerCase();
+      if (["html", "css", "js"].includes(ext)) bundle[ext] = item.content || "";
+    }
+    downloadLibraryFile({ title: `${items[0]?.metadata?.siteTitle || "pinsk-site"}.pinsk-site.json`, mimeType: "application/json", content: JSON.stringify(bundle, null, 2) });
   }));
+  container.querySelectorAll("[data-delete-library-site]").forEach(button => button.addEventListener("click", async () => {
+    const items = siteGroups.get(button.dataset.deleteLibrarySite) || [];
+    try {
+      await Promise.all(items.filter(item => item.serverBacked).map(item => api(`/api/library/files/${encodeURIComponent(item.id)}`, { method: "DELETE" })));
+      const ids = new Set(items.map(item => String(item.id)));
+      library = library.filter(item => !ids.has(String(item.id)));
+      saveLocal(); renderLibrary();
+    } catch (error) { toast("Не удалось удалить сайт: " + error.message); }
+  }));
+  container.querySelectorAll("[data-open-library-file]").forEach(button => button.addEventListener("click", () => openLibraryFile(button.dataset.openLibraryFile)));
   container.querySelectorAll("[data-download-library]").forEach(button => button.addEventListener("click", () => {
     const item = library.find(entry => String(entry.id) === button.dataset.downloadLibrary);
     if (item) downloadLibraryFile(item);
@@ -3570,12 +3671,8 @@ function renderLibrary() {
   container.querySelectorAll("[data-delete-library]").forEach(button => button.addEventListener("click", async () => {
     const id = button.dataset.deleteLibrary;
     try {
-      if (library.some(item => String(item.id) === id && item.serverBacked)) {
-        await api(`/api/library/files/${encodeURIComponent(id)}`, { method: "DELETE" });
-      }
-      library = library.filter(item => String(item.id) !== id);
-      saveLocal();
-      renderLibrary();
+      if (library.some(item => String(item.id) === id && item.serverBacked)) await api(`/api/library/files/${encodeURIComponent(id)}`, { method: "DELETE" });
+      library = library.filter(item => String(item.id) !== id); saveLocal(); renderLibrary();
     } catch (error) { toast("Не удалось удалить файл: " + error.message); }
   }));
 }
