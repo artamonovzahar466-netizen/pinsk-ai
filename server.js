@@ -2,7 +2,6 @@
 
 
 
-
 "use strict";
 
 const express = require("express");
@@ -3863,7 +3862,6 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
   return {
     mimeType: "image/png",
     data: pngBuffer.toString("base64"),
-    text: "Изображение отредактировано с помощью Cloudflare FLUX.2 Dev."
   };
 }
 
@@ -3909,10 +3907,8 @@ app.post(
 
       return res.json({
         success: true,
-        model: IMAGE_EDIT_MODEL,
         image: `data:${edited.mimeType};base64,${edited.data}`,
         mimeType: edited.mimeType,
-        text: edited.text,
         usage: await getUsage(req.user.id)
       });
     } catch (error) {
