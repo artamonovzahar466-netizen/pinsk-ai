@@ -3,6 +3,8 @@
 
 
 
+
+
 "use strict";
 
 const express = require("express");
@@ -3767,10 +3769,10 @@ async function generateCloudflareImage(prompt) {
 
 // ==========================================
 // CLOUDFLARE WORKERS AI — IMAGE EDITING
-// FLUX.1 KONTEXT PRO (image-to-image)
+// FLUX.2 KLEIN 9B (direct Workers AI multipart; no AI Gateway credits)
 // ==========================================
 
-const IMAGE_EDIT_MODEL = "black-forest-labs/flux-1-kontext-pro";
+const IMAGE_EDIT_MODEL = "@cf/black-forest-labs/flux-2-klein-9b";
 
 async function generateCloudflareEditedImage(imageBuffer, prompt) {
   const apiToken = String(process.env.CLOUDFLARE_API_TOKEN || "").trim();
@@ -3786,85 +3788,83 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
     throw error;
   }
 
-  // Normalize all supported uploads to a manageable JPEG before sending to Flux.
+  // FLUX.2 Klein accepts reference images through multipart form data.
+  // Cloudflare documents reference images at a maximum of 512x512.
+  const metadata = await sharp(imageBuffer, { animated: false }).metadata();
   const normalizedImage = await sharp(imageBuffer, { animated: false })
     .rotate()
-    .resize({ width: 2048, height: 2048, fit: "inside", withoutEnlargement: true })
-    .jpeg({ quality: 90, mozjpeg: true })
+    .resize({ width: 496, height: 496, fit: "inside", withoutEnlargement: true })
+    .jpeg({ quality: 88, mozjpeg: true })
     .toBuffer();
 
-  // Workers AI REST API uses the universal /ai/run endpoint.
-  // The model ID and model parameters must be nested in { model, input }.
-  const inputImage = normalizedImage.toString("base64");
+  const toModelDimension = value => {
+    const scaled = Math.round((Number(value) || 1024) / 64) * 64;
+    return Math.max(256, Math.min(1536, scaled));
+  };
+  const originalWidth = metadata.width || 1024;
+  const originalHeight = metadata.height || 1024;
+  const longestSide = Math.max(originalWidth, originalHeight);
+  const outputScale = Math.min(1, 1024 / longestSide);
+  const outputWidth = toModelDimension(originalWidth * outputScale);
+  const outputHeight = toModelDimension(originalHeight * outputScale);
+
+  const form = new FormData();
+  form.append(
+    "prompt",
+    "Edit the supplied image according to the user's instruction. " +
+      "Preserve the original subject, identity, composition and all details " +
+      "the user did not ask to change. Make only the requested changes. " +
+      "User instruction: " + String(prompt).slice(0, 1500)
+  );
+  form.append(
+    "input_image_0",
+    new Blob([normalizedImage], { type: "image/jpeg" }),
+    "source.jpg"
+  );
+  form.append("width", String(outputWidth));
+  form.append("height", String(outputHeight));
+
   const endpoint =
-    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run`;
+    `https://api.cloudflare.com/client/v4/accounts/${accountId}/ai/run/${IMAGE_EDIT_MODEL}`;
 
   const response = await fetch(endpoint, {
     method: "POST",
     headers: {
-      Authorization: `Bearer ${apiToken}`,
-      "Content-Type": "application/json"
+      Authorization: `Bearer ${apiToken}`
+      // Do not set Content-Type: fetch must add the multipart boundary.
     },
-    body: JSON.stringify({
-      model: IMAGE_EDIT_MODEL,
-      input: {
-        prompt:
-          "Edit the supplied image according to the user's instruction. " +
-          "Preserve the original composition, identity, objects and all details " +
-          "the user did not ask to change. Make only the requested changes. " +
-          "User instruction: " + String(prompt).slice(0, 1500),
-        input_image: inputImage,
-        output_format: "png",
-        prompt_upsampling: true
-      }
-    }),
+    body: form,
     signal: AbortSignal.timeout(240000)
   });
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok || data?.success === false) {
     const providerError = data?.errors?.map(item => item.message).join("; ") ||
-      data?.error?.message || `Cloudflare Flux Kontext HTTP ${response.status}`;
-    console.error("Cloudflare Flux image editing error:", providerError);
+      data?.error?.message || `Cloudflare Workers AI FLUX.2 Klein HTTP ${response.status}`;
+    console.error("Cloudflare FLUX.2 Klein image editing error:", providerError);
     const error = new Error(providerError);
     error.status = response.status || 502;
     throw error;
   }
 
-  const output = data?.result?.image || data?.result?.output || data?.image;
+  const output = data?.result?.image || data?.image;
   if (typeof output !== "string" || !output) {
-    throw new Error("Cloudflare Flux не вернул отредактированное изображение.");
+    throw new Error("Cloudflare Workers AI FLUX.2 Klein не вернул отредактированное изображение.");
   }
 
-  let outputBuffer;
-  let mimeType = "image/png";
-  if (/^data:image\//i.test(output)) {
-    const match = output.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
-    if (!match) throw new Error("Cloudflare Flux вернул изображение в неизвестном формате.");
-    mimeType = match[1];
-    outputBuffer = Buffer.from(match[2], "base64");
-  } else if (/^https:\/\//i.test(output)) {
-    const imageResponse = await fetch(output, { signal: AbortSignal.timeout(60000) });
-    if (!imageResponse.ok) {
-      throw new Error(`Не удалось получить результат Flux (HTTP ${imageResponse.status}).`);
-    }
-    mimeType = imageResponse.headers.get("content-type")?.split(";")[0] || "image/png";
-    outputBuffer = Buffer.from(await imageResponse.arrayBuffer());
-  } else {
-    // Some Workers AI responses return raw base64 without a data URI.
-    outputBuffer = Buffer.from(output, "base64");
+  const outputBuffer = /^data:image\//i.test(output)
+    ? Buffer.from(output.split(",", 2)[1] || "", "base64")
+    : Buffer.from(output, "base64");
+
+  if (!outputBuffer.length || outputBuffer.length > 20 * 1024 * 1024) {
+    throw new Error("Cloudflare Workers AI вернул изображение некорректного размера.");
   }
 
-  if (!outputBuffer?.length || outputBuffer.length > 20 * 1024 * 1024) {
-    throw new Error("Cloudflare Flux вернул изображение некорректного размера.");
-  }
-
-  // Return PNG consistently to the existing frontend and Library saver.
   const pngBuffer = await sharp(outputBuffer).png().toBuffer();
   return {
     mimeType: "image/png",
     data: pngBuffer.toString("base64"),
-    text: "Изображение отредактировано с помощью Cloudflare FLUX.1 Kontext Pro."
+    text: "Изображение отредактировано с помощью Cloudflare FLUX.2 Klein 9B."
   };
 }
 
