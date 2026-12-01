@@ -5,6 +5,11 @@
 
 
 
+
+
+
+
+
 "use strict";
 
 const express = require("express");
@@ -3718,7 +3723,13 @@ async function generateCloudflareImage(prompt) {
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        prompt: String(prompt).slice(0, 2048),
+        prompt: (
+          "Create a polished, professional-quality image. Prioritize a clear visual hierarchy, " +
+          "intentional composition, refined color harmony, believable lighting, crisp subject detail, " +
+          "natural textures, clean edges and a coherent visual style. Avoid accidental clutter, " +
+          "unintended text, distorted objects and inconsistent perspective. Follow the user's brief " +
+          "faithfully; do not add unrelated elements. User brief: " + String(prompt).slice(0, 2048)
+        ).slice(0, 2800),
         steps: 4
       }),
       signal: AbortSignal.timeout(180000)
@@ -3811,9 +3822,12 @@ async function generateCloudflareEditedImage(imageBuffer, prompt) {
   const form = new FormData();
   form.append(
     "prompt",
-    "Edit the supplied image according to the user's instruction. " +
-      "Preserve the original subject, identity, composition and all details " +
-      "the user did not ask to change. Make only the requested changes. " +
+    "Make a polished, professional-quality edit to the supplied image. " +
+      "Use coherent art direction, balanced composition, harmonious colors, " +
+      "natural and consistent lighting, realistic materials, clean edges and " +
+      "crisp details. Preserve the original subject, identity, framing and all " +
+      "details the user did not ask to change. Change only what is requested; " +
+      "do not introduce unrelated objects, text or visual artifacts. " +
       "User instruction: " + String(prompt).slice(0, 1500)
   );
   form.append(
