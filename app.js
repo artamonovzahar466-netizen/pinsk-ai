@@ -2289,11 +2289,34 @@ function renderStudio() {
         <div class="studio-panel-heading"><div><h3>Генератор изображений</h3><p>Логотипы, баннеры, обложки, иллюстрации и рекламные материалы.</p></div></div>
         <form id="studioImageForm" class="studio-prompt-form"><label for="studioImagePrompt">Опиши, какое изображение нужно создать</label><textarea id="studioImagePrompt" maxlength="2048" rows="4" placeholder="Например: минималистичный логотип технологической компании в фиолетовых и чёрных оттенках..."></textarea><div class="studio-form-footer"><span>До 2048 символов</span><button class="primary-button" id="studioImageSubmit" type="submit">✦ Создать изображение</button></div></form>
         <div id="studioImageStatus" class="studio-status" role="status" aria-live="polite"></div><div id="studioImageResult" class="studio-image-result"></div>
+        <section class="studio-ai-refine" style="margin:18px 0;padding:16px;border:1px solid var(--border-color,rgba(255,255,255,.12));border-radius:14px;background:var(--panel-bg,rgba(255,255,255,.035))">
+          <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px"><strong>✦ Pinsk AI — редактирование изображения</strong></div>
+          <p style="margin:0 0 12px;opacity:.75;font-size:13px">Загрузи готовую картинку и напиши, что изменить: добавить объект, заменить фон, убрать деталь или поменять стиль.</p>
+          <form id="studioImageEditForm" style="display:grid;gap:10px">
+            <label for="studioImageEditFile">Исходное изображение</label>
+            <input id="studioImageEditFile" type="file" accept="image/png,image/jpeg,image/webp,image/gif" required>
+            <img id="studioImageEditPreview" alt="Предпросмотр исходного изображения" hidden style="display:none;max-width:100%;max-height:320px;object-fit:contain;border-radius:12px">
+            <label for="studioImageEditPrompt">Что нужно изменить?</label>
+            <textarea id="studioImageEditPrompt" maxlength="1500" rows="3" placeholder="Например: добавь на задний план горы, сохрани человека и его внешность." required></textarea>
+            <div class="studio-form-footer"><span>До 1500 символов</span><button class="primary-button" id="studioImageEditSubmit" type="submit">✦ Изменить изображение</button></div>
+          </form>
+          <div id="studioImageEditStatus" class="studio-status" role="status" aria-live="polite"></div>
+          <div id="studioImageEditResult" class="studio-image-result"></div>
+        </section>
       </section>
       <section class="studio-panel" id="studioWebsitePanel" ${studioActiveMode !== "website" ? "" : ""} ${studioActiveMode !== "website" ? "hidden" : ""}>
         <div class="studio-panel-heading"><div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div></div>
         <form id="studioWebsiteForm" class="studio-prompt-form"><label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label><textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea><div class="studio-form-footer"><span>До 5000 символов</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div></form>
         <div id="studioWebsiteStatus" class="studio-status" role="status" aria-live="polite"></div>
+        <section id="studioAiRefine" class="studio-ai-refine" ${hasWebsite ? "" : "hidden"} style="margin:16px 0;padding:16px;border:1px solid var(--border-color,rgba(255,255,255,.12));border-radius:14px;background:var(--panel-bg,rgba(255,255,255,.035))">
+          <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px"><strong>✦ Pinsk AI — доработка сайта</strong><span style="font-size:12px;opacity:.7">Изменяет текущий проект</span></div>
+          <p style="margin:0 0 10px;opacity:.75;font-size:13px">Напиши, что изменить: например, «добавь анимацию», «сделай шапку компактнее» или «добавь корзину».</p>
+          <form id="studioAiRefineForm" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+            <textarea id="studioAiRefinePrompt" maxlength="2000" rows="2" placeholder="Что нужно дополнить или изменить на сайте?" style="flex:1;min-width:220px;resize:vertical"></textarea>
+            <button class="primary-button" id="studioAiRefineSubmit" type="submit">✦ Доработать сайт</button>
+          </form>
+          <div id="studioAiRefineStatus" class="studio-status" role="status" aria-live="polite"></div>
+        </section>
         <div class="studio-workspace" id="studioWorkspace" ${hasWebsite ? "" : "hidden"}>
           <div class="studio-editor-column"><div class="studio-editor-top"><strong>Редактор кода</strong><div class="studio-file-tabs"><button type="button" data-studio-file="html">HTML</button><button type="button" data-studio-file="css">CSS</button><button type="button" data-studio-file="js">JS</button></div></div>
             <textarea id="studioCodeEditor" class="studio-code-editor" spellcheck="false" aria-label="Редактор кода"></textarea>
@@ -2328,8 +2351,11 @@ function renderStudio() {
     saveStudioState();
   }));
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
+  $("studioImageEditForm")?.addEventListener("submit", editStudioImage);
+  $("studioImageEditFile")?.addEventListener("change", previewStudioImageEdit);
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
-  ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => {
+  $("studioAiRefineForm")?.addEventListener("submit", refineStudioWebsite);
+  ["studioWebsitePrompt", "studioImagePrompt", "studioAiRefinePrompt", "studioImageEditPrompt"].forEach(id => {
     const promptInput = $(id);
     promptInput?.addEventListener("input", saveStudioState);
     // Enter запускает отправку, Shift+Enter оставляет возможность переноса строки.
@@ -2470,6 +2496,16 @@ async function generateStudioImage(event) {
     download.className = "secondary-button studio-image-download";
     download.textContent = "↓ Скачать изображение";
     result.appendChild(download);
+
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "secondary-button studio-image-download";
+    edit.textContent = "✦ Редактировать это изображение";
+    edit.addEventListener("click", () => {
+      useStudioImageForEditing(source, "pinsk-generated-image.png");
+    });
+    result.appendChild(edit);
+
     status.textContent = "Изображение готово.";
     if (data.usage) usageData = data.usage;
   } catch (error) {
@@ -2528,6 +2564,7 @@ async function generateStudioWebsite(event) {
       const workspace = $("studioWorkspace");
       const editor = $("studioCodeEditor");
       if (workspace) workspace.hidden = false;
+      if ($("studioAiRefine")) $("studioAiRefine").hidden = false;
       if (editor) editor.value = studioFiles.html;
       document.querySelectorAll("[data-studio-file]").forEach(tab => {
         tab.classList.toggle("active", tab.dataset.studioFile === "html");
@@ -2557,6 +2594,211 @@ async function generateStudioWebsite(event) {
       $("studioWebsiteSubmit").disabled = false;
       $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
     }
+  }
+}
+
+
+async function useStudioImageForEditing(source, filename = "pinsk-image.png") {
+  try {
+    const response = await fetch(source);
+    if (!response.ok) throw new Error("Не удалось подготовить изображение для редактирования.");
+    const blob = await response.blob();
+    const file = new File([blob], filename, {
+      type: blob.type || "image/png"
+    });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+
+    const input = $("studioImageEditFile");
+    if (!input) throw new Error("Поле загрузки изображения не найдено.");
+    input.files = transfer.files;
+    previewStudioImageEdit();
+
+    $("studioImageEditForm")?.scrollIntoView({
+      behavior: "smooth",
+      block: "center"
+    });
+    $("studioImageEditPrompt")?.focus();
+    $("studioImageEditStatus").textContent = "Изображение выбрано. Теперь напиши, что нужно изменить.";
+  } catch (error) {
+    $("studioImageEditStatus").textContent =
+      error.message || "Не удалось передать изображение в редактор.";
+  }
+}
+
+function previewStudioImageEdit() {
+  const file = $("studioImageEditFile")?.files?.[0];
+  const preview = $("studioImageEditPreview");
+  if (!preview) return;
+
+  if (!file) {
+    preview.removeAttribute("src");
+    preview.hidden = true;
+    preview.style.display = "none";
+    return;
+  }
+
+  if (!/^image\/(png|jpeg|webp|gif)$/i.test(file.type)) {
+    $("studioImageEditStatus").textContent = "Выбери изображение PNG, JPG, WEBP или GIF.";
+    preview.removeAttribute("src");
+    preview.hidden = true;
+    preview.style.display = "none";
+    return;
+  }
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    preview.src = String(reader.result || "");
+    preview.hidden = false;
+    preview.style.display = "block";
+  };
+  reader.onerror = () => {
+    $("studioImageEditStatus").textContent = "Не удалось открыть выбранное изображение.";
+  };
+  reader.readAsDataURL(file);
+}
+
+async function editStudioImage(event) {
+  event.preventDefault();
+
+  const file = $("studioImageEditFile")?.files?.[0];
+  const prompt = $("studioImageEditPrompt")?.value.trim() || "";
+  const status = $("studioImageEditStatus");
+  const result = $("studioImageEditResult");
+  const button = $("studioImageEditSubmit");
+
+  if (!file) {
+    status.textContent = "Сначала выбери исходное изображение.";
+    return;
+  }
+  if (!prompt) {
+    status.textContent = "Напиши, что нужно изменить на изображении.";
+    return;
+  }
+
+  const formData = new FormData();
+  formData.append("image", file);
+  formData.append("prompt", prompt);
+
+  button.disabled = true;
+  button.textContent = "Pinsk редактирует...";
+  status.textContent = "Pinsk анализирует исходное изображение и применяет изменения...";
+  result.innerHTML = "";
+
+  try {
+    const data = await api("/api/images/edit", {
+      method: "POST",
+      body: formData,
+      signal: AbortSignal.timeout(300000)
+    });
+
+    const source = safeImageSource(data.image || "");
+    if (!source) throw new Error("ИИ не вернул отредактированное изображение.");
+
+    const image = document.createElement("img");
+    image.src = source;
+    image.alt = "Изображение после редактирования Pinsk AI";
+    image.loading = "lazy";
+    result.appendChild(image);
+
+    const download = document.createElement("a");
+    download.href = source;
+    download.download = "pinsk-edited-image.png";
+    download.className = "secondary-button studio-image-download";
+    download.textContent = "↓ Скачать результат";
+    result.appendChild(download);
+
+    const editAgain = document.createElement("button");
+    editAgain.type = "button";
+    editAgain.className = "secondary-button studio-image-download";
+    editAgain.textContent = "✦ Изменить ещё раз";
+    editAgain.addEventListener("click", () => {
+      useStudioImageForEditing(source, "pinsk-edited-image.png");
+    });
+    result.appendChild(editAgain);
+
+    status.textContent = data.text || "Готово! Изображение изменено.";
+    if (data.usage) usageData = data.usage;
+    $("studioImageEditPrompt").value = "";
+    await loadUsage();
+  } catch (error) {
+    status.textContent = error?.name === "TimeoutError"
+      ? "Редактирование заняло больше 5 минут. Попробуй ещё раз."
+      : (error.message || "Не удалось отредактировать изображение.");
+  } finally {
+    button.disabled = false;
+    button.textContent = "✦ Изменить изображение";
+  }
+}
+
+async function refineStudioWebsite(event) {
+  event.preventDefault();
+  const prompt = $("studioAiRefinePrompt")?.value.trim() || "";
+  const status = $("studioAiRefineStatus");
+  const button = $("studioAiRefineSubmit");
+  const editor = $("studioCodeEditor");
+  if (editor) studioFiles[studioActiveTab] = editor.value;
+
+  if (!prompt) {
+    if (status) status.textContent = "Напиши, что нужно изменить на сайте.";
+    return;
+  }
+  if (!studioFiles.html || !studioFiles.css) {
+    if (status) status.textContent = "Сначала создай сайт, затем попроси Pinsk AI его доработать.";
+    return;
+  }
+
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Pinsk дорабатывает...";
+  }
+  if (status) status.textContent = "Pinsk анализирует текущий HTML, CSS и JavaScript и вносит изменения...";
+  saveStudioState();
+
+  try {
+    const data = await api("/api/design/refine", {
+      method: "POST",
+      body: JSON.stringify({
+        prompt,
+        language,
+        html: studioFiles.html,
+        css: studioFiles.css,
+        js: studioFiles.js
+      }),
+      signal: AbortSignal.timeout(300000)
+    });
+
+    const files = {
+      html: String(data.html || ""),
+      css: String(data.css || ""),
+      js: String(data.js || "")
+    };
+    if (!files.html || !files.css) {
+      throw new Error("Pinsk AI вернул неполный код сайта. Попробуй уточнить задачу.");
+    }
+
+    studioFiles = files;
+    studioActiveTab = "html";
+    if (editor) editor.value = files.html;
+    document.querySelectorAll("[data-studio-file]").forEach(tab => {
+      tab.classList.toggle("active", tab.dataset.studioFile === "html");
+    });
+    saveStudioVersion(`Доработка: ${prompt}`, files);
+    updateStudioPreview();
+    if (status) status.textContent = "Готово! Изменения применены, предпросмотр обновлён, новая версия сохранена в истории.";
+    if ($("studioAiRefinePrompt")) $("studioAiRefinePrompt").value = "";
+  } catch (error) {
+    if (status) {
+      status.textContent = error?.name === "TimeoutError"
+        ? "Доработка заняла больше 5 минут. Попробуй более короткую команду."
+        : (error.message || "Не удалось доработать сайт.");
+    }
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "✦ Доработать сайт";
+    }
+    saveStudioState();
   }
 }
 
