@@ -2294,15 +2294,6 @@ function renderStudio() {
         <div class="studio-panel-heading"><div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div></div>
         <form id="studioWebsiteForm" class="studio-prompt-form"><label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label><textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea><div class="studio-form-footer"><span>До 5000 символов</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div></form>
         <div id="studioWebsiteStatus" class="studio-status" role="status" aria-live="polite"></div>
-        <section id="studioAiRefine" class="studio-ai-refine" ${hasWebsite ? "" : "hidden"} style="margin:16px 0;padding:16px;border:1px solid var(--border-color,rgba(255,255,255,.12));border-radius:14px;background:var(--panel-bg,rgba(255,255,255,.035))">
-          <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px"><strong>✦ Pinsk AI — доработка сайта</strong><span style="font-size:12px;opacity:.7">Изменяет текущий проект</span></div>
-          <p style="margin:0 0 10px;opacity:.75;font-size:13px">Напиши, что изменить: например, «добавь анимацию», «сделай шапку компактнее» или «добавь корзину».</p>
-          <form id="studioAiRefineForm" style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
-            <textarea id="studioAiRefinePrompt" maxlength="2000" rows="2" placeholder="Что нужно дополнить или изменить на сайте?" style="flex:1;min-width:220px;resize:vertical"></textarea>
-            <button class="primary-button" id="studioAiRefineSubmit" type="submit">✦ Доработать сайт</button>
-          </form>
-          <div id="studioAiRefineStatus" class="studio-status" role="status" aria-live="polite"></div>
-        </section>
         <div class="studio-workspace" id="studioWorkspace" ${hasWebsite ? "" : "hidden"}>
           <div class="studio-editor-column"><div class="studio-editor-top"><strong>Редактор кода</strong><div class="studio-file-tabs"><button type="button" data-studio-file="html">HTML</button><button type="button" data-studio-file="css">CSS</button><button type="button" data-studio-file="js">JS</button></div></div>
             <textarea id="studioCodeEditor" class="studio-code-editor" spellcheck="false" aria-label="Редактор кода"></textarea>
@@ -2338,7 +2329,6 @@ function renderStudio() {
   }));
   $("studioImageForm")?.addEventListener("submit", generateStudioImage);
   $("studioWebsiteForm")?.addEventListener("submit", generateStudioWebsite);
-  $("studioAiRefineForm")?.addEventListener("submit", refineStudioWebsite);
   ["studioWebsitePrompt", "studioImagePrompt"].forEach(id => {
     const promptInput = $(id);
     promptInput?.addEventListener("input", saveStudioState);
@@ -2508,23 +2498,13 @@ async function generateStudioWebsite(event) {
 
   studioWebsiteTask = { id: makeId(), status: "running", prompt, startedAt: Date.now(), error: "" };
   if (button) { button.disabled = true; button.textContent = "Генерирую..."; }
-
-  const updateGenerationStatus = () => {
-    if (!status || currentPage !== "studio" || studioWebsiteTask?.status !== "running") return;
-    const elapsed = Math.max(0, Math.floor((Date.now() - studioWebsiteTask.startedAt) / 1000));
-    const minutes = Math.floor(elapsed / 60);
-    const seconds = String(elapsed % 60).padStart(2, "0");
-    status.textContent = `Pinsk создаёт сайт. Прошло ${minutes}:${seconds}.`;
-  };
-  updateGenerationStatus();
-  const websiteStatusTimer = setInterval(updateGenerationStatus, 1000);
+  if (status) status.textContent = "Pinsk проектирует интерфейс и пишет код. Генерация продолжится, даже если ты перейдёшь в другой раздел.";
   saveStudioState();
 
   try {
     const data = await api("/api/design/generate", {
       method: "POST",
-      body: JSON.stringify({ prompt, language }),
-      signal: AbortSignal.timeout(300000)
+      body: JSON.stringify({ prompt, language })
     });
 
     const files = {
@@ -2548,39 +2528,24 @@ async function generateStudioWebsite(event) {
       const workspace = $("studioWorkspace");
       const editor = $("studioCodeEditor");
       if (workspace) workspace.hidden = false;
-      if ($("studioAiRefine")) $("studioAiRefine").hidden = false;
       if (editor) editor.value = studioFiles.html;
       document.querySelectorAll("[data-studio-file]").forEach(tab => {
         tab.classList.toggle("active", tab.dataset.studioFile === "html");
       });
-      // Принудительно перезагружаем iframe предпросмотра уже с новым HTML/CSS/JS.
-      // Пустое srcdoc сбрасывает предыдущую страницу, следующий кадр загружает новый сайт.
-      const previewFrame = $("studioPreview");
-      if (previewFrame) {
-        previewFrame.srcdoc = "";
-        requestAnimationFrame(() => {
-          if (!previewFrame.isConnected) return;
-          previewFrame.srcdoc = buildStudioDocument();
-          saveStudioState();
-        });
-      } else {
-        updateStudioPreview();
-      }
+      updateStudioPreview();
       if ($("studioWebsiteStatus")) {
-        $("studioWebsiteStatus").textContent = "Сайт создан. Просмотр обновлён, проект сохранён в Студии.";
+        $("studioWebsiteStatus").textContent = "Сайт создан. Проект сохранён в истории Студии. Можешь редактировать код, обновлять предпросмотр и скачивать файлы.";
       }
       if ($("studioWebsiteSubmit")) {
         $("studioWebsiteSubmit").disabled = false;
         $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
       }
     } else {
-      toast("Сайт готов! Проект сохранён в истории Студии.");
+      toast("Сайт готов! Он сохранён в истории Студии дизайна.");
     }
   } catch (error) {
     studioWebsiteTask.status = "error";
-    studioWebsiteTask.error = error?.name === "TimeoutError"
-      ? "Время генерации сайта превысило 5 минут. Попробуй ещё раз с более коротким описанием."
-      : (error.message || "Не удалось создать сайт.");
+    studioWebsiteTask.error = error.message || "Не удалось создать сайт.";
     saveStudioState();
     if (currentPage === "studio" && $("studioWebsiteStatus")) {
       $("studioWebsiteStatus").textContent = studioWebsiteTask.error;
@@ -2588,57 +2553,10 @@ async function generateStudioWebsite(event) {
       toast(studioWebsiteTask.error);
     }
   } finally {
-    clearInterval(websiteStatusTimer);
     if (currentPage === "studio" && $("studioWebsiteSubmit")) {
       $("studioWebsiteSubmit").disabled = false;
       $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
     }
-  }
-}
-
-async function refineStudioWebsite(event) {
-  event.preventDefault();
-  const prompt = $("studioAiRefinePrompt")?.value.trim() || "";
-  const status = $("studioAiRefineStatus");
-  const button = $("studioAiRefineSubmit");
-  const editor = $("studioCodeEditor");
-  if (editor) studioFiles[studioActiveTab] = editor.value;
-  if (!prompt) {
-    if (status) status.textContent = "Напиши, что нужно изменить на сайте.";
-    return;
-  }
-  if (!studioFiles.html || !studioFiles.css) {
-    if (status) status.textContent = "Сначала создай сайт, затем попроси Pinsk AI его доработать.";
-    return;
-  }
-  if (button) { button.disabled = true; button.textContent = "Pinsk дорабатывает..."; }
-  if (status) status.textContent = "Pinsk анализирует текущий HTML, CSS и JavaScript и вносит изменения...";
-  saveStudioState();
-  try {
-    const data = await api("/api/design/refine", {
-      method: "POST",
-      body: JSON.stringify({ prompt, language, html: studioFiles.html, css: studioFiles.css, js: studioFiles.js }),
-      signal: AbortSignal.timeout(300000)
-    });
-    const files = {
-      html: String(data.html || ""),
-      css: String(data.css || ""),
-      js: String(data.js || "")
-    };
-    if (!files.html || !files.css) throw new Error("Pinsk AI вернул неполный код сайта. Попробуй уточнить задачу.");
-    studioFiles = files;
-    studioActiveTab = "html";
-    if (editor) editor.value = files.html;
-    document.querySelectorAll("[data-studio-file]").forEach(tab => tab.classList.toggle("active", tab.dataset.studioFile === "html"));
-    saveStudioVersion(`Доработка: ${prompt}`, files);
-    updateStudioPreview();
-    if (status) status.textContent = "Готово! Изменения применены, предпросмотр обновлён, новая версия сохранена в истории.";
-    if ($("studioAiRefinePrompt")) $("studioAiRefinePrompt").value = "";
-  } catch (error) {
-    if (status) status.textContent = error?.name === "TimeoutError" ? "Доработка заняла больше 5 минут. Попробуй более короткую команду." : (error.message || "Не удалось доработать сайт.");
-  } finally {
-    if (button) { button.disabled = false; button.textContent = "✦ Доработать сайт"; }
-    saveStudioState();
   }
 }
 
@@ -3047,7 +2965,7 @@ function renderAnalysis() {
         <input
           type="file"
           id="analysisFile"
-          accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.json,.md,.html,.xml,.log,.png,.jpg,.jpeg,.webp,.gif"
+          accept=".pdf,.docx,.xlsx,.xls,.csv,.txt,.json,.md,.html,.xml,.log,.png,.jpg,.jpeg,.jfif,.webp,.gif"
         >
 
         <p id="analysisFileName">Файл не выбран.</p>
@@ -5007,4 +4925,3 @@ if (document.readyState === "loading") {
 } else {
   init();
 }
-
