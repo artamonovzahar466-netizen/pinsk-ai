@@ -114,7 +114,39 @@ const UI_TRANSLATIONS = {
   "Язык ответов Pinsk": ["Pinsk response language", "Pinsk жауаптарының тілі", "Pinsk 回复语言", "Pinsk cavab dili", "Lingua delle risposte di Pinsk", "Langue des réponses de Pinsk", "Idioma de respuestas de Pinsk", "Sprache der Pinsk-Antworten", "Pinsk yanıt dili"],
   "Глубокое рассуждение": ["Deep reasoning", "Терең пайымдау", "深度推理", "Dərin mühakimə", "Ragionamento approfondito", "Raisonnement approfondi", "Razonamiento profundo", "Tiefes Schlussfolgern", "Derin akıl yürütme"],
   "Сохранить": ["Save", "Сақтау", "保存", "Yadda saxla", "Salva", "Enregistrer", "Guardar", "Speichern", "Kaydet"],
-  "Настройки сохранены.": ["Settings saved.", "Параметрлер сақталды.", "设置已保存。", "Parametrlər saxlanıldı.", "Impostazioni salvate.", "Paramètres enregistrés.", "Configuración guardada.", "Einstellungen gespeichert.", "Ayarlar kaydedildi."]
+  "Настройки сохранены.": ["Settings saved.", "Параметрлер сақталды.", "设置已保存。", "Parametrlər saxlanıldı.", "Impostazioni salvate.", "Paramètres enregistrés.", "Configuración guardada.", "Einstellungen gespeichert.", "Ayarlar kaydedildi."],
+  "＋ Новый чат": ["＋ New chat", "＋ Жаңа чат", "＋ 新聊天", "＋ Yeni söhbət", "＋ Nuova chat", "＋ Nouvelle discussion", "＋ Nuevo chat", "＋ Neuer Chat", "＋ Yeni sohbet"],
+  "Перейти на PRO ↗": ["Upgrade to PRO ↗", "PRO нұсқасына өту ↗", "升级到 PRO ↗", "PRO-ya keç ↗", "Passa a PRO ↗", "Passer à PRO ↗", "Pasar a PRO ↗", "Zu PRO wechseln ↗", "PRO'ya geç ↗"],
+  "Улучшить тариф ↗": ["Upgrade plan ↗", "Тарифті жаңарту ↗", "升级套餐 ↗", "Tarifi yüksəlt ↗", "Migliora il piano ↗", "Améliorer l’offre ↗", "Mejorar plan ↗", "Tarif upgraden ↗", "Planı yükselt ↗"],
+  "Перейти на Pro": ["Upgrade to Pro", "Pro нұсқасына өту", "升级到 Pro", "Pro-ya keç", "Passa a Pro", "Passer à Pro", "Pasar a Pro", "Zu Pro wechseln", "Pro'ya geç"],
+  "Тарифы": ["Plans", "Тарифтер", "套餐", "Tariflər", "Piani", "Offres", "Planes", "Tarife", "Planlar"],
+  "Тариф": ["Plan", "Тариф", "套餐", "Tarif", "Piano", "Offre", "Plan", "Tarif", "Plan"],
+  "Бесплатный план": ["Free plan", "Тегін жоспар", "免费套餐", "Pulsuz plan", "Piano gratuito", "Offre gratuite", "Plan gratuito", "Kostenloser Tarif", "Ücretsiz plan"],
+  "Пользователь": ["User", "Пайдаланушы", "用户", "İstifadəçi", "Utente", "Utilisateur", "Usuario", "Benutzer", "Kullanıcı"],
+  "Прикрепить файл": ["Attach file", "Файл тіркеу", "附加文件", "Fayl əlavə et", "Allega file", "Joindre un fichier", "Adjuntar archivo", "Datei anhängen", "Dosya ekle"],
+  "Глубокое мышление": ["Deep thinking", "Терең ойлау", "深度思考", "Dərin düşünmə", "Pensiero approfondito", "Réflexion approfondie", "Pensamiento profundo", "Tiefes Denken", "Derin düşünme"],
+  "Спросите что-нибудь у Pinsk...": ["Ask Pinsk anything...", "Pinsk-тен кез келген нәрсені сұраңыз...", "向 Pinsk 提问...", "Pinsk-ə istədiyinizi soruşun...", "Chiedi qualcosa a Pinsk...", "Demandez quelque chose à Pinsk...", "Pregunta lo que quieras a Pinsk...", "Frag Pinsk etwas...", "Pinsk'e bir şey sorun..."],
+  "Библиотека": ["Library", "Кітапхана", "资料库", "Kitabxana", "Libreria", "Bibliothèque", "Biblioteca", "Bibliothek", "Kütüphane"],
+  "Рабочее пространство": ["Workspace", "Жұмыс кеңістігі", "工作区", "İş sahəsi", "Spazio di lavoro", "Espace de travail", "Espacio de trabajo", "Arbeitsbereich", "Çalışma alanı"],
+  "История": ["History", "Тарих", "历史", "Tarixçə", "Cronologia", "Historique", "Historial", "Verlauf", "Geçmiş"],
+  "Создать": ["Create", "Жасау", "创建", "Yarat", "Crea", "Créer", "Crear", "Erstellen", "Oluştur"],
+  "Отправить": ["Send", "Жіберу", "发送", "Göndər", "Invia", "Envoyer", "Enviar", "Senden", "Gönder"],
+  "Сохранить": ["Save", "Сақтау", "保存", "Yadda saxla", "Salva", "Enregistrer", "Guardar", "Speichern", "Kaydet"],
+  "Открыть": ["Open", "Ашу", "打开", "Aç", "Apri", "Ouvrir", "Abrir", "Öffnen", "Aç"],
+  "Удалить": ["Delete", "Жою", "删除", "Sil", "Elimina", "Supprimer", "Eliminar", "Löschen", "Sil"],
+  "Поиск": ["Search", "Іздеу", "搜索", "Axtarış", "Cerca", "Rechercher", "Buscar", "Suche", "Ara"],
+  "Название": ["Title", "Атауы", "名称", "Ad", "Titolo", "Titre", "Título", "Titel", "Başlık"],
+  "Описание": ["Description", "Сипаттама", "描述", "Təsvir", "Descrizione", "Description", "Descripción", "Beschreibung", "Açıklama"],
+  "Настройки": ["Settings", "Параметрлер", "设置", "Parametrlər", "Impostazioni", "Paramètres", "Configuración", "Einstellungen", "Ayarlar"],
+  "Язык ответов Pinsk": ["Pinsk response language", "Pinsk жауаптарының тілі", "Pinsk 回复语言", "Pinsk cavab dili", "Lingua delle risposte di Pinsk", "Langue des réponses de Pinsk", "Idioma de respuestas de Pinsk", "Sprache der Pinsk-Antworten", "Pinsk yanıt dili"],
+  "Глубокое рассуждение": ["Deep reasoning", "Терең пайымдау", "深度推理", "Dərin mühakimə", "Ragionamento approfondito", "Raisonnement approfondi", "Razonamiento profundo", "Tiefes Schlussfolgern", "Derin akıl yürütme"],
+  "Сначала опиши изображение.": ["Describe the image first.", "Алдымен суретті сипаттаңыз.", "请先描述图像。", "Əvvəlcə şəkli təsvir et.", "Descrivi prima l'immagine.", "Décrivez d'abord l'image.", "Describe primero la imagen.", "Beschreibe zuerst das Bild.", "Önce görseli açıkla."],
+  "Опиши сайт, который нужно создать.": ["Describe the website you want to create.", "Жасалатын сайтты сипаттаңыз.", "描述要创建的网站。", "Yaradılacaq saytı təsvir et.", "Descrivi il sito da creare.", "Décrivez le site à créer.", "Describe el sitio que quieres crear.", "Beschreibe die zu erstellende Website.", "Oluşturulacak siteyi açıkla."],
+  "Создание сайтов": ["Website creation", "Сайт жасау", "网站创建", "Sayt yaradılması", "Creazione di siti", "Création de sites", "Creación de sitios", "Website-Erstellung", "Web sitesi oluşturma"],
+  "Генерация изображений": ["Image generation", "Сурет жасау", "图像生成", "Şəkil yaradılması", "Generazione immagini", "Génération d'images", "Generación de imágenes", "Bildgenerierung", "Görsel oluşturma"],
+  "Анализ данных": ["Data analysis", "Деректерді талдау", "数据分析", "Məlumat təhlili", "Analisi dei dati", "Analyse de données", "Análisis de datos", "Datenanalyse", "Veri analizi"],
+  "Студия дизайна": ["Design Studio", "Дизайн студиясы", "设计工作室", "Dizayn studiyası", "Studio di design", "Studio de design", "Estudio de diseño", "Designstudio", "Tasarım stüdyosu"],
+  "Плагины": ["Plugins", "Плагиндер", "插件", "Pluginlər", "Plugin", "Extensions", "Complementos", "Plugins", "Eklentiler"]
 };
 
 const uiOriginalText = new WeakMap();
@@ -137,7 +169,7 @@ function translateUI() {
     if (node.nodeValue !== nextValue) node.nodeValue = nextValue;
   }
   document.querySelectorAll("[placeholder], [title], [aria-label]").forEach(element => {
-    if (element.closest(excluded)) return;
+    if (element.closest("#messages, #messages *, .message-content, .user-message, pre, code")) return;
     let originals = uiOriginalAttributes.get(element);
     if (!originals) { originals = {}; uiOriginalAttributes.set(element, originals); }
     for (const attr of ["placeholder", "title", "aria-label"]) {
@@ -2455,7 +2487,6 @@ function renderStudio() {
   renderStudioHistory();
   renderStudioImageHistory();
   saveStudioState();
-  loadLibraryFromServer();
   loadStudioHistoryFromServer();
 }
 
@@ -2477,10 +2508,6 @@ async function loadStudioHistoryFromServer() {
     studioHistory = Array.from(merged.values())
       .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
       .slice(0, 30);
-    // One-time-compatible migration: previously saved websites are also exposed as Library files.
-    studioHistory.forEach(item => saveWebsiteFilesToLibrary(item).catch(error => {
-      console.warn("Не удалось перенести сайт в Библиотеку:", error.message);
-    }));
     if (!studioCurrentVersionId || !studioHistory.some(item => item.id === studioCurrentVersionId)) {
       studioCurrentVersionId = studioHistory[0]?.id || null;
     }
@@ -3134,6 +3161,47 @@ function openWebSearchPlugin() {
         status.textContent = "По этому запросу ничего не найдено. Попробуй изменить формулировку.";
       } else {
         status.textContent = `Поиск завершён. Найдено источников: ${items.length}.`;
+
+        // Сохраняем только завершённый и содержательный результат плагина,
+        // а не статусы, ошибки или промежуточные сообщения.
+        const sourceLines = items.map((item, index) => {
+          let url;
+          try { url = new URL(String(item.url || "")); } catch { return ""; }
+          if (!["http:", "https:"].includes(url.protocol)) return "";
+          const title = String(item.title || item.domain || url.hostname).replace(/[\r\n]+/g, " ").trim();
+          const snippet = String(item.snippet || "").replace(/[\r\n]+/g, " ").trim();
+          return `${index + 1}. [${title}](${url.href})${snippet ? `\n   ${snippet}` : ""}`;
+        }).filter(Boolean);
+        const savedContent = [
+          `# Результат поиска: ${query}`,
+          "",
+          "## Краткий ответ",
+          String(data.answer || "Краткий ответ не предоставлен."),
+          "",
+          `## Источники (${sourceLines.length})`,
+          sourceLines.length ? sourceLines.join("\n\n") : "Источники не предоставлены."
+        ].join("\n");
+        const artifactId = `plugin-search-${stableArtifactHash(String(currentUser?.id || currentUser?.email || "user") + query + savedContent)}`;
+        try {
+          await saveLibraryFile({
+            id: artifactId,
+            title: `Поиск — ${query.slice(0, 120)}`,
+            fileType: "plugin-result",
+            mimeType: "text/markdown",
+            content: savedContent,
+            metadata: {
+              source: "plugin",
+              pluginId: "web-search",
+              pluginName: "Поиск в интернете",
+              query,
+              sourceCount: sourceLines.length
+            }
+          });
+          status.textContent += " Результат сохранён в Библиотеку.";
+        } catch (saveError) {
+          console.warn("Не удалось сохранить результат плагина в Библиотеку:", saveError);
+          status.textContent += " Не удалось сохранить результат в Библиотеку.";
+        }
       }
 
     } catch (error) {
