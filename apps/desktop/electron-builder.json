@@ -1,0 +1,30 @@
+{
+  "appId": "ai.pinsk.app",
+  "productName": "Pinsk AI",
+  "directories": {
+    "output": "dist"
+  },
+  "files": [
+    "main.js",
+    "../../index.html",
+    "../../app.js",
+    "../../style.css",
+    "../../favicon.png"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": [
+          "x64"
+        ]
+      }
+    ]
+  },
+  "nsis": {
+    "oneClick": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true
+  }
+}
