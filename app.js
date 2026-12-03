@@ -500,8 +500,11 @@ function renderInlineMarkdown(value) {
   // Остальной HTML остаётся экранированным.
   text = text.replace(/&lt;(\/?)u&gt;/gi, "<$1u>");
 
-  // Обозначения вида ^(п) показываем как верхний индекс.
-  text = text.replace(/\^\(([^()\n]+)\)/g, "<sup>($1)</sup>");
+  // Сноски вида [да]^(п) превращаем в обычный текст с верхним индексом.
+  text = text.replace(/\[([^\]\n]+)\]\^\(([^()\n]+)\)/g, "$1<sup>$2</sup>");
+
+  // Отдельные обозначения вида ^(п) тоже показываем как верхний индекс.
+  text = text.replace(/\^\(([^()\n]+)\)/g, "<sup>$1</sup>");
 
   text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
   text = text.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
