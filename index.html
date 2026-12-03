@@ -6,6 +6,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#101014">
+  <style>#pinsk-launch{position:fixed;inset:0;z-index:99999;background:#101014;display:flex;flex-direction:column;align-items:center;justify-content:center;color:#f5f3ff;font:15px system-ui,sans-serif}#pinsk-launch .mark{width:68px;height:68px;border-radius:22px;background:#8b78ff;display:grid;place-items:center;font-size:38px;font-weight:800;margin-bottom:22px;box-shadow:0 12px 50px #8b78ff55}#pinsk-launch .muted{color:#aaa6b8;margin-top:12px}#pinsk-launch button{margin-top:20px;background:#8b78ff;color:white;border:0;border-radius:12px;padding:11px 22px;font-weight:600;display:none}</style>
   <meta name="description" content="Pinsk AI — интеллектуальный помощник">
   <title>Pinsk AI</title>
 
@@ -13,6 +14,7 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
+  <div id="pinsk-launch"><div class="mark">P</div><strong style="font-size:22px">Pinsk AI</strong><div class="muted" id="pinsk-launch-status">Подключение к Pinsk…</div><button id="pinsk-launch-retry" type="button">Повторить подключение</button></div>
   <div class="app">
     <aside class="sidebar" id="sidebar">
       <div class="brand">
@@ -156,7 +158,31 @@
 
   <div class="toast" id="toast"></div>
 
-  <script>window.PINSK_API_BASE = "https://pinsk-ai.onrender.com";</script>
+  <script>
+    window.PINSK_API_BASE = "https://pinsk-ai.onrender.com";
+    (() => {
+      const overlay = document.getElementById("pinsk-launch");
+      const status = document.getElementById("pinsk-launch-status");
+      const retry = document.getElementById("pinsk-launch-retry");
+      let stopped = false;
+      async function connect() {
+        stopped = false; retry.style.display = "none"; status.textContent = "Подключение к Pinsk…";
+        const started = Date.now();
+        while (!stopped && Date.now() - started < 120000) {
+          try {
+            const response = await fetch(window.PINSK_API_BASE + "/api/status", { credentials: "include", cache: "no-store" });
+            if (response.ok) { overlay.remove(); return; }
+          } catch (_) {}
+          status.textContent = "Ожидаем запуск сервера…";
+          await new Promise(resolve => setTimeout(resolve, 2500));
+        }
+        status.textContent = "Сервер пока не отвечает. Проверьте подключение и повторите попытку.";
+        retry.style.display = "inline-block";
+      }
+      retry.addEventListener("click", connect);
+      connect();
+    })();
+  </script>
   <script src="/app.js" defer></script>
 </body>
 </html>
