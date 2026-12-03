@@ -498,10 +498,10 @@ function renderInlineMarkdown(value) {
 
   // Разрешаем только безопасные теги подчёркивания из ответа модели.
   // Остальной HTML остаётся экранированным.
-  text = text.replace(/&lt;(\\/?)u&gt;/gi, "<$1u>");
+  text = text.replace(/&lt;(\/?)u&gt;/gi, "<$1u>");
 
   // Обозначения вида ^(п) показываем как верхний индекс.
-  text = text.replace(/\\^\\(([^()\\n]+)\\)/g, "<sup>($1)</sup>");
+  text = text.replace(/\^\(([^()\n]+)\)/g, "<sup>($1)</sup>");
 
   text = text.replace(/`([^`]+)`/g, "<code>$1</code>");
   text = text.replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>");
