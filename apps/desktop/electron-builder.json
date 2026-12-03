@@ -6,10 +6,7 @@
   },
   "files": [
     "main.js",
-    "../../index.html",
-    "../../app.js",
-    "../../style.css",
-    "../../favicon.png"
+    "www/**"
   ],
   "win": {
     "target": [
