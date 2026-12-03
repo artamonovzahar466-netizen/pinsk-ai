@@ -2,7 +2,7 @@ const { app, BrowserWindow } = require("electron");
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
-const root = path.resolve(__dirname, "../..");
+const root = path.resolve(__dirname, "www");
 const mime = { ".html":"text/html; charset=utf-8", ".js":"text/javascript; charset=utf-8", ".css":"text/css; charset=utf-8", ".png":"image/png", ".svg":"image/svg+xml", ".ico":"image/x-icon", ".json":"application/json" };
 let server;
 function startLocalServer() {
