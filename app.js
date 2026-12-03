@@ -639,7 +639,9 @@ async function api(url, options = {}) {
       delete headers["Content-Type"];
     }
 
-    response = await window.fetch.call(window, url, {
+    const apiBase = String(window.PINSK_API_BASE || "").replace(/\\/$/, "");
+    const requestUrl = /^https?:\\/\\//i.test(url) ? url : apiBase + (String(url).startsWith("/") ? url : "/" + url);
+    response = await window.fetch.call(window, requestUrl, {
       ...options,
       credentials: "include",
       headers
