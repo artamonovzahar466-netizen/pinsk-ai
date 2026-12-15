@@ -163,17 +163,18 @@
 
   
 <style>
-#pinskPersistentTools{position:fixed;inset:0;z-index:1000000;background:#101014;display:none;flex-direction:column}
-#pinskPersistentTools.open{display:flex}
-#pinskPersistentTools .persistent-bar{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 15px;background:#17171f;border-bottom:1px solid #34313f;color:#f5f3ff;font:14px system-ui}
+#pinskPersistentTools{position:fixed;inset:0;z-index:1000000;background:#101014;display:flex;flex-direction:column;opacity:0;pointer-events:none}
+#pinskPersistentTools.open{opacity:1;pointer-events:auto}
+#pinskPersistentTools .persistent-bar{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 15px;background:#17171f;border-bottom:1px solid #34313f;color:#f5f3ff;font:14px system-ui;position:relative;z-index:3}
 #pinskPersistentTools .persistent-bar strong{color:#c3b2ff}
 #pinskPersistentTools .persistent-bar button{margin-left:auto;border:1px solid #494456;background:#292633;color:#fff;border-radius:10px;padding:8px 13px;cursor:pointer}
-#pinskPersistentTools iframe{border:0;width:100%;height:calc(100% - 52px);flex:1;background:#101014}
+#pinskPersistentTools iframe{position:absolute;top:52px;left:0;width:100%;height:calc(100% - 52px);border:0;background:#101014;opacity:0;pointer-events:none;z-index:1}
+#pinskPersistentTools iframe.active{opacity:1;pointer-events:auto;z-index:2}
 </style>
 <div id="pinskPersistentTools" aria-hidden="true">
 <div class="persistent-bar"><strong id="pinskPersistentTitle">Pinsk</strong><span>Работа продолжится, пока ты пользуешься приложением.</span><button type="button" id="pinskPersistentHide">Свернуть</button></div>
-<iframe id="pinskFocusFrame" title="Pinsk Focus" data-src="/focus.html"></iframe>
-<iframe id="pinskLiveFrame" title="Pinsk Live" data-src="/live.html"></iframe>
+<iframe id="pinskFocusFrame" title="Pinsk Focus" allow="microphone; camera; display-capture" data-src="/focus.html"></iframe>
+<iframe id="pinskLiveFrame" title="Pinsk Live" allow="microphone; camera; display-capture" data-src="/live.html"></iframe>
 </div>
 <script>
 (()=>{
@@ -182,7 +183,7 @@
  const title=document.getElementById("pinskPersistentTitle");
  function openTool(name){
   const frame=frames[name];if(!frame)return;
-  Object.entries(frames).forEach(([key,item])=>{item.style.display=key===name?"block":"none";if(key===name&&!item.dataset.loaded){item.src=item.dataset.src;item.dataset.loaded="1"}});
+  Object.entries(frames).forEach(([key,item])=>{item.classList.toggle("active",key===name);if(key===name&&!item.dataset.loaded){item.src=item.dataset.src;item.dataset.loaded="1"}});
   title.textContent=name==="focus"?"Pinsk Focus":"Pinsk Live";
   shell.classList.add("open");shell.setAttribute("aria-hidden","false");
  }
