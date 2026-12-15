@@ -161,6 +161,44 @@
 
   <div class="toast" id="toast"></div>
 
-  <script src="/app.js" defer></script>
+  
+<style>
+#pinskPersistentTools{position:fixed;inset:0;z-index:1000000;background:#101014;display:none;flex-direction:column}
+#pinskPersistentTools.open{display:flex}
+#pinskPersistentTools .persistent-bar{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 15px;background:#17171f;border-bottom:1px solid #34313f;color:#f5f3ff;font:14px system-ui}
+#pinskPersistentTools .persistent-bar strong{color:#c3b2ff}
+#pinskPersistentTools .persistent-bar button{margin-left:auto;border:1px solid #494456;background:#292633;color:#fff;border-radius:10px;padding:8px 13px;cursor:pointer}
+#pinskPersistentTools iframe{border:0;width:100%;height:calc(100% - 52px);flex:1;background:#101014}
+</style>
+<div id="pinskPersistentTools" aria-hidden="true">
+<div class="persistent-bar"><strong id="pinskPersistentTitle">Pinsk</strong><span>Работа продолжится, пока ты пользуешься приложением.</span><button type="button" id="pinskPersistentHide">Свернуть</button></div>
+<iframe id="pinskFocusFrame" title="Pinsk Focus" data-src="/focus.html"></iframe>
+<iframe id="pinskLiveFrame" title="Pinsk Live" data-src="/live.html"></iframe>
+</div>
+<script>
+(()=>{
+ const shell=document.getElementById("pinskPersistentTools");
+ const frames={focus:document.getElementById("pinskFocusFrame"),live:document.getElementById("pinskLiveFrame")};
+ const title=document.getElementById("pinskPersistentTitle");
+ function openTool(name){
+  const frame=frames[name];if(!frame)return;
+  Object.entries(frames).forEach(([key,item])=>{item.style.display=key===name?"block":"none";if(key===name&&!item.dataset.loaded){item.src=item.dataset.src;item.dataset.loaded="1"}});
+  title.textContent=name==="focus"?"Pinsk Focus":"Pinsk Live";
+  shell.classList.add("open");shell.setAttribute("aria-hidden","false");
+ }
+ function hideTool(){shell.classList.remove("open");shell.setAttribute("aria-hidden","true")}
+ document.addEventListener("click",event=>{
+  const link=event.target.closest('a[href="/focus.html"],a[href="/live.html"]');
+  if(!link)return;event.preventDefault();openTool(link.getAttribute("href")==="/focus.html"?"focus":"live")
+ },true);
+ document.getElementById("pinskPersistentHide").addEventListener("click",hideTool);
+ window.addEventListener("message",event=>{
+  if(!Object.values(frames).some(frame=>frame.contentWindow===event.source))return;
+  if(event.data&&event.data.type==="pinsk:hide-persistent-tool")hideTool()
+ });
+})();
+</script>
+
+<script src="/app.js" defer></script>
 </body>
 </html>
