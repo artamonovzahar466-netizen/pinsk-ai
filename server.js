@@ -29,6 +29,34 @@ const app = express();
 
 const PORT = process.env.PORT || 3000;
 
+// Pinsk Live — temporary rooms and real-time event streams (no external API).
+const liveRooms = new Map();
+
+function liveEmit(member, event, payload) {
+  if (member?.res && !member.res.writableEnded) {
+    member.res.write("event: " + event + "\ndata: " + JSON.stringify(payload) + "\n\n");
+  }
+}
+
+function liveRemoveMember(roomId, clientId) {
+  const room = liveRooms.get(roomId);
+  if (!room) return;
+  const member = room.members.get(clientId);
+  if (!member) return;
+  if (member.heartbeat) clearInterval(member.heartbeat);
+  room.members.delete(clientId);
+  liveBroadcast(roomId, "peer-left", { id: clientId });
+  if (room.members.size === 0) liveRooms.delete(roomId);
+}
+
+function liveBroadcast(roomId, event, payload, exceptId = null) {
+  const room = liveRooms.get(roomId);
+  if (!room) return;
+  for (const member of room.members.values()) {
+    if (member.id !== exceptId) liveEmit(member, event, payload);
+  }
+}
+
 // ==========================================
 // FRONTEND — serve only the public application files
 // Do not expose the project root with express.static(), because it contains
@@ -55,6 +83,11 @@ app.get("/chat.html", (req, res) => {
 app.get("/focus.html", (req, res) => {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.sendFile(path.join(__dirname, "focus.html"));
+});
+
+app.get("/live.html", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.sendFile(path.join(__dirname, "live.html"));
 });
 
 app.get("/app.js", (req, res) => {
@@ -1776,6 +1809,97 @@ app.post("/api/auth/reset-password", async (req, res) => {
 // ==========================================
 // CURRENT USER
 // ==========================================
+
+// ==========================================
+// PINSK LIVE — temporary rooms, chat and WebRTC signaling
+// ==========================================
+
+app.post("/api/live/rooms", auth, async (req, res) => {
+  try {
+    const roomId = crypto.randomBytes(6).toString("hex");
+    liveRooms.set(roomId, { ownerId: req.user.id, members: new Map(), createdAt: Date.now() });
+    return res.json({ success: true, roomId });
+  } catch (error) {
+    console.error("Pinsk Live create room:", error.message);
+    return res.status(500).json({ error: "Не удалось создать комнату." });
+  }
+});
+
+app.get("/api/live/:roomId/events", auth, (req, res) => {
+  const roomId = String(req.params.roomId || "").toLowerCase();
+  const room = liveRooms.get(roomId);
+  if (!room) return res.status(404).json({ error: "Комната не найдена или уже закрыта." });
+  if (room.members.size >= 8) return res.status(409).json({ error: "В комнате уже 8 участников." });
+
+  const clientId = crypto.randomUUID();
+  const member = {
+    id: clientId,
+    userId: req.user.id,
+    name: String(req.user.name || "Участник").slice(0, 50),
+    res,
+    heartbeat: null
+  };
+
+  res.status(200);
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  if (typeof res.flushHeaders === "function") res.flushHeaders();
+
+  const peers = Array.from(room.members.values()).map(peer => ({ id: peer.id, name: peer.name }));
+  room.members.set(clientId, member);
+  liveEmit(member, "joined", { self: { id: clientId, name: member.name }, peers });
+  liveBroadcast(roomId, "peer-joined", { id: clientId, name: member.name }, clientId);
+
+  member.heartbeat = setInterval(() => {
+    if (!res.writableEnded) res.write(": ping\n\n");
+  }, 20000);
+
+  req.on("close", () => liveRemoveMember(roomId, clientId));
+});
+
+app.post("/api/live/:roomId/chat", auth, (req, res) => {
+  const roomId = String(req.params.roomId || "").toLowerCase();
+  const room = liveRooms.get(roomId);
+  const clientId = String(req.body.clientId || "");
+  const member = room?.members.get(clientId);
+  const message = String(req.body.message || "").trim().slice(0, 1200);
+  if (!member || member.userId !== req.user.id) return res.status(403).json({ error: "Нет доступа к комнате." });
+  if (!message) return res.status(400).json({ error: "Напиши сообщение." });
+  const item = { id: crypto.randomUUID(), name: member.name, message, at: Date.now() };
+  liveBroadcast(roomId, "chat", item);
+  return res.json({ success: true });
+});
+
+app.post("/api/live/:roomId/signal", auth, (req, res) => {
+  const roomId = String(req.params.roomId || "").toLowerCase();
+  const room = liveRooms.get(roomId);
+  const clientId = String(req.body.clientId || "");
+  const targetId = String(req.body.targetId || "");
+  const member = room?.members.get(clientId);
+  const target = room?.members.get(targetId);
+  if (!member || member.userId !== req.user.id || !target) {
+    return res.status(403).json({ error: "Участник больше не в комнате." });
+  }
+  let size = 0;
+  try { size = JSON.stringify(req.body.signal || {}).length; } catch {}
+  if (!req.body.signal || size > 65000) return res.status(400).json({ error: "Сигнал слишком большой." });
+  liveEmit(target, "signal", { from: clientId, signal: req.body.signal });
+  return res.json({ success: true });
+});
+
+app.post("/api/live/:roomId/leave", auth, (req, res) => {
+  const roomId = String(req.params.roomId || "").toLowerCase();
+  const room = liveRooms.get(roomId);
+  const clientId = String(req.body.clientId || "");
+  const member = room?.members.get(clientId);
+  if (member && member.userId === req.user.id) {
+    if (member.res && !member.res.writableEnded) member.res.end();
+    liveRemoveMember(roomId, clientId);
+  }
+  return res.json({ success: true });
+});
 
 app.get("/api/auth/me", auth, async (req, res) => {
   try {
