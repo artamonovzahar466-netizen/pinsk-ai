@@ -3473,7 +3473,7 @@ async function runAnalysis() {
     return;
   }
 
-  const allowed = /\.(pdf|docx|xlsx|xls|csv|txt|json|md|html|xml|log|png|jpg|jpeg|webp|gif)$/i.test(file.name);
+  const allowed = /\.(pdf|docx|xlsx|xls|csv|txt|json|md|html|xml|log|png|jpg|jpeg|jfif|webp|gif)$/i.test(file.name);
 
   if (!allowed) {
     toast("Формат файла не поддерживается.");
