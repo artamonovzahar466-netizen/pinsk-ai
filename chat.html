@@ -11,7 +11,7 @@
 
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="stylesheet" href="/style.css">
-  <style>html{background:#101014}body{opacity:0;animation:pinskChatReveal .75s cubic-bezier(.22,.61,.36,1) .08s forwards}@keyframes pinskChatReveal{to{opacity:1}}@media(prefers-reduced-motion:reduce){body{opacity:1;animation:none}}</style>
+  <style>html{background:#101014}body{opacity:1!important;background:#101014;overflow:hidden}body:before{content:"";position:fixed;inset:0;z-index:99999;pointer-events:none;background:radial-gradient(ellipse at 50% 45%,#a78bfa 0%,#7650ee 38%,#4020a8 72%,#21104f 100%);opacity:1;animation:pinskPurpleReveal 1.65s cubic-bezier(.7,0,.2,1) .05s forwards}.app{opacity:0;animation:pinskAppReveal .9s ease-out 1.05s forwards}.topbar,.sidebar,.workspace,.composer-area{animation:pinskTextReveal .85s ease-out 1.25s both}@keyframes pinskPurpleReveal{0%{opacity:1}55%{opacity:1}100%{opacity:0}}@keyframes pinskAppReveal{to{opacity:1}}@keyframes pinskTextReveal{from{opacity:0;transform:translateY(13px)}to{opacity:1;transform:translateY(0)}}@media(prefers-reduced-motion:reduce){body:before{display:none}.app{opacity:1;animation:none}.topbar,.sidebar,.workspace,.composer-area{animation:none}}</style>
 </head>
 <body>
   <div class="app">
