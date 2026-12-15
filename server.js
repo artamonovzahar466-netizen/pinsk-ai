@@ -52,6 +52,11 @@ app.get("/chat.html", (req, res) => {
   res.sendFile(path.join(__dirname, "chat.html"));
 });
 
+app.get("/focus.html", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+  res.sendFile(path.join(__dirname, "focus.html"));
+});
+
 app.get("/app.js", (req, res) => {
   res.type("application/javascript").sendFile(path.join(__dirname, "app.js"));
 });
