@@ -43,10 +43,12 @@ app.get("/index.html", (req, res) => {
 });
 
 app.get("/chat", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.sendFile(path.join(__dirname, "chat.html"));
 });
 
 app.get("/chat.html", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   res.sendFile(path.join(__dirname, "chat.html"));
 });
 
