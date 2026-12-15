@@ -42,6 +42,14 @@ app.get("/index.html", (req, res) => {
   res.sendFile(path.join(__dirname, "index.html"));
 });
 
+app.get("/chat", (req, res) => {
+  res.sendFile(path.join(__dirname, "chat.html"));
+});
+
+app.get("/chat.html", (req, res) => {
+  res.sendFile(path.join(__dirname, "chat.html"));
+});
+
 app.get("/app.js", (req, res) => {
   res.type("application/javascript").sendFile(path.join(__dirname, "app.js"));
 });
