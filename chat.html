@@ -172,7 +172,7 @@
 #pinskPersistentTools iframe{position:absolute;top:52px;left:0;width:100%;height:calc(100% - 52px);border:0;background:#101014;opacity:0;pointer-events:none;z-index:1}
 #pinskPersistentTools iframe.active{opacity:1;pointer-events:auto;z-index:2}
 </style>
-<div id="pinskPersistentTools" aria-hidden="true">
+<div id="pinskPersistentTools" aria-hidden="true" inert>
 <div class="persistent-bar"><strong id="pinskPersistentTitle">Pinsk</strong><span>Работа продолжится, пока ты пользуешься приложением.</span><button type="button" id="pinskPersistentHide">Свернуть</button></div>
 <iframe id="pinskFocusFrame" title="Pinsk Focus" allow="microphone; camera; display-capture" data-src="/focus.html"></iframe>
 <iframe id="pinskLiveFrame" title="Pinsk Live" allow="microphone; camera; display-capture" data-src="/live.html"></iframe>
@@ -186,9 +186,14 @@
   const frame=frames[name];if(!frame)return;
   Object.entries(frames).forEach(([key,item])=>{item.classList.toggle("active",key===name);if(key===name&&!item.dataset.loaded){item.src=item.dataset.src;item.dataset.loaded="1"}});
   title.textContent=name==="focus"?"Pinsk Focus":"Pinsk Live";
+  shell.inert=false;
   shell.classList.add("open");shell.setAttribute("aria-hidden","false");
  }
- function hideTool(){shell.classList.remove("open");shell.setAttribute("aria-hidden","true")}
+ function hideTool(){
+  shell.classList.remove("open");
+  shell.inert=true;
+  shell.setAttribute("aria-hidden","true");
+ }
  document.addEventListener("click",event=>{
   const link=event.target.closest('a[href="/focus.html"],a[href="/live.html"]');
   if(!link)return;event.preventDefault();openTool(link.getAttribute("href")==="/focus.html"?"focus":"live")
