@@ -160,17 +160,33 @@ pool.on("error", error => {
 
 
 // ==========================================
-// EMAIL SENDING — RESEND API
+// EMAIL SENDING — BREVO SMTP
 // ==========================================
+
+const nodemailer = require("nodemailer");
 
 async function sendVerificationEmail(email, code) {
   try {
-    const apiKey = process.env.RESEND_API_KEY;
-    const from = process.env.RESEND_FROM || "Pinsk AI <onboarding@resend.dev>";
+    const smtpUser = process.env.SMTP_USER;
+    const smtpPass = process.env.SMTP_PASS;
+    const from = process.env.SMTP_FROM || process.env.RESEND_FROM;
 
-    if (!apiKey) {
-      throw new Error("RESEND_API_KEY is not configured.");
+    if (!smtpUser || !smtpPass || !from) {
+      throw new Error("Brevo SMTP is not configured. Check SMTP_USER, SMTP_PASS and SMTP_FROM.");
     }
+
+    const transporter = nodemailer.createTransport({
+      host: "smtp-relay.brevo.com",
+      port: 587,
+      secure: false,
+      auth: {
+        user: smtpUser,
+        pass: smtpPass
+      },
+      connectionTimeout: 15000,
+      greetingTimeout: 15000,
+      socketTimeout: 20000
+    });
 
     const safeCode = String(code).replace(/[&<>"']/g, "");
     const subject = "Код подтверждения Pinsk AI";
@@ -197,34 +213,18 @@ async function sendVerificationEmail(email, code) {
       </html>
     `;
 
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json"
-      },
-      body: JSON.stringify({
-        from,
-        to: [email],
-        subject,
-        html
-      })
+    await transporter.sendMail({
+      from,
+      to: email,
+      subject,
+      html
     });
 
-    const result = await response.json().catch(() => ({}));
-
-    if (!response.ok) {
-      throw new Error(
-        "Resend API: " +
-        (result.message || result.name || JSON.stringify(result) || response.status)
-      );
-    }
-
-    console.log("Pinsk: письмо успешно отправлено через Resend:", email);
+    console.log("Pinsk: письмо успешно отправлено через Brevo SMTP:", email);
     return true;
 
   } catch (error) {
-    console.error("Pinsk Resend email error:", error.message);
+    console.error("Pinsk Brevo SMTP email error:", error.message);
     throw error;
   }
 }
