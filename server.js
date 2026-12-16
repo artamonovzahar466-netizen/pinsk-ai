@@ -160,33 +160,18 @@ pool.on("error", error => {
 
 
 // ==========================================
-// EMAIL SENDING — BREVO SMTP
+// EMAIL SENDING — MAILJET API
 // ==========================================
-
-const nodemailer = require("nodemailer");
 
 async function sendVerificationEmail(email, code) {
   try {
-    const smtpUser = process.env.SMTP_USER;
-    const smtpPass = process.env.SMTP_PASS;
+    const apiKey = process.env.MAILJET_API_KEY;
+    const secretKey = process.env.MAILJET_SECRET_KEY;
     const from = process.env.SMTP_FROM || process.env.RESEND_FROM;
 
-    if (!smtpUser || !smtpPass || !from) {
-      throw new Error("Brevo SMTP is not configured. Check SMTP_USER, SMTP_PASS and SMTP_FROM.");
+    if (!apiKey || !secretKey || !from) {
+      throw new Error("Mailjet is not configured. Check MAILJET_API_KEY, MAILJET_SECRET_KEY and SMTP_FROM.");
     }
-
-    const transporter = nodemailer.createTransport({
-      host: "smtp-relay.brevo.com",
-      port: 2525,
-      secure: false,
-      auth: {
-        user: smtpUser,
-        pass: smtpPass
-      },
-      connectionTimeout: 15000,
-      greetingTimeout: 15000,
-      socketTimeout: 20000
-    });
 
     const safeCode = String(code).replace(/[&<>"']/g, "");
     const subject = "Код подтверждения Pinsk AI";
@@ -213,23 +198,45 @@ async function sendVerificationEmail(email, code) {
       </html>
     `;
 
-    await transporter.sendMail({
-      from,
-      to: email,
-      subject,
-      html
+    const response = await fetch("https://api.mailjet.com/v3.1/send", {
+      method: "POST",
+      headers: {
+        "Authorization": "Basic " + Buffer.from(apiKey + ":" + secretKey).toString("base64"),
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        Messages: [{
+          From: {
+            Email: from,
+            Name: "Pinsk AI"
+          },
+          To: [{ Email: email }],
+          Subject: subject,
+          HTMLPart: html,
+          TextPart: `Ваш код подтверждения Pinsk AI: ${safeCode}. Код действителен 10 минут.`
+        }]
+      })
     });
 
-    console.log("Pinsk: письмо успешно отправлено через Brevo SMTP:", email);
+    const result = await response.json().catch(() => ({}));
+    const messageResult = result?.Messages?.[0];
+
+    if (!response.ok || messageResult?.Status !== "success") {
+      const details = messageResult?.Errors?.map(item => item.ErrorMessage).filter(Boolean).join("; ");
+      throw new Error(details || result?.ErrorMessage || `Mailjet API HTTP ${response.status}`);
+    }
+
+    console.log("Pinsk: письмо успешно отправлено через Mailjet API:", email);
     return true;
 
   } catch (error) {
-    console.error("Pinsk Brevo SMTP email error:", error.message);
+    console.error("Pinsk Mailjet API email error:", error.message);
     throw error;
   }
 }
 
 // ==========================================
+
 // GEMINI API KEY LEGACY FALLBACK
 // ==========================================
 
