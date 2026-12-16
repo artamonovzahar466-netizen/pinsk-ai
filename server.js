@@ -160,52 +160,19 @@ pool.on("error", error => {
 
 
 // ==========================================
-// EMAIL SENDING — GMAIL API
+// EMAIL SENDING — RESEND API
 // ==========================================
 
 async function sendVerificationEmail(email, code) {
   try {
-    const clientId = process.env.GOOGLE_CLIENT_ID;
-    const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
-    const refreshToken = process.env.GOOGLE_REFRESH_TOKEN;
-    const gmailUser = process.env.GMAIL_USER;
+    const apiKey = process.env.RESEND_API_KEY;
+    const from = process.env.RESEND_FROM || "Pinsk AI <onboarding@resend.dev>";
 
-    if (!clientId || !clientSecret || !refreshToken || !gmailUser) {
-      throw new Error(
-        "Не настроены GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REFRESH_TOKEN или GMAIL_USER."
-      );
-    }
-
-    // Получаем OAuth-токен Gmail
-    const tokenResponse = await fetch(
-      "https://oauth2.googleapis.com/token",
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/x-www-form-urlencoded"
-        },
-        body: new URLSearchParams({
-          client_id: clientId,
-          client_secret: clientSecret,
-          refresh_token: refreshToken,
-          grant_type: "refresh_token"
-        })
-      }
-    );
-
-    const tokenData = await tokenResponse.json();
-
-    if (!tokenResponse.ok || !tokenData.access_token) {
-      throw new Error(
-        "Gmail OAuth: " +
-        (tokenData.error_description ||
-          tokenData.error ||
-          "Не удалось получить access token")
-      );
+    if (!apiKey) {
+      throw new Error("RESEND_API_KEY is not configured.");
     }
 
     const safeCode = String(code).replace(/[&<>"']/g, "");
-
     const subject = "Код подтверждения Pinsk AI";
 
     const html = `
@@ -230,67 +197,34 @@ async function sendVerificationEmail(email, code) {
       </html>
     `;
 
-    const subjectEncoded = Buffer
-      .from(subject, "utf8")
-      .toString("base64");
+    const response = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        from,
+        to: [email],
+        subject,
+        html
+      })
+    });
 
-    const htmlEncoded = Buffer
-      .from(html, "utf8")
-      .toString("base64");
+    const result = await response.json().catch(() => ({}));
 
-    const mimeMessage = [
-      `From: Pinsk AI <${gmailUser}>`,
-      `To: ${email}`,
-      `Subject: =?UTF-8?B?${subjectEncoded}?=`,
-      "MIME-Version: 1.0",
-      "Content-Type: text/html; charset=UTF-8",
-      "Content-Transfer-Encoding: base64",
-      "",
-      htmlEncoded
-    ].join("\r\n");
-
-    const raw = Buffer
-      .from(mimeMessage, "utf8")
-      .toString("base64")
-      .replace(/\+/g, "-")
-      .replace(/\//g, "_")
-      .replace(/=+$/g, "");
-
-    const gmailResponse = await fetch(
-      "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-      {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${tokenData.access_token}`,
-          "Content-Type": "application/json"
-        },
-        body: JSON.stringify({ raw })
-      }
-    );
-
-    const gmailData = await gmailResponse.json();
-
-    if (!gmailResponse.ok) {
+    if (!response.ok) {
       throw new Error(
-        "Gmail API: " +
-        (gmailData.error?.message ||
-          JSON.stringify(gmailData))
+        "Resend API: " +
+        (result.message || result.name || JSON.stringify(result) || response.status)
       );
     }
 
-    console.log(
-      "Pinsk: письмо успешно отправлено через Gmail API:",
-      email
-    );
-
+    console.log("Pinsk: письмо успешно отправлено через Resend:", email);
     return true;
 
   } catch (error) {
-    console.error(
-      "Pinsk Gmail email error:",
-      error.message
-    );
-
+    console.error("Pinsk Resend email error:", error.message);
     throw error;
   }
 }
