@@ -165,6 +165,7 @@
 <style>
 #pinskPersistentTools{position:fixed;inset:0;z-index:1000000;background:#101014;display:flex;flex-direction:column;opacity:0;pointer-events:none}
 #pinskPersistentTools.open{opacity:1;pointer-events:auto}
+#pinskPersistentTools:not(.open) iframe{pointer-events:none!important}
 #pinskPersistentTools .persistent-bar{height:52px;flex:none;display:flex;align-items:center;gap:12px;padding:0 15px;background:#17171f;border-bottom:1px solid #34313f;color:#f5f3ff;font:14px system-ui;position:relative;z-index:3}
 #pinskPersistentTools .persistent-bar strong{color:#c3b2ff}
 #pinskPersistentTools .persistent-bar button{margin-left:auto;border:1px solid #494456;background:#292633;color:#fff;border-radius:10px;padding:8px 13px;cursor:pointer}
