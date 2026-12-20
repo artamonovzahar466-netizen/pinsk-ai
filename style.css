@@ -1403,22 +1403,10 @@ button {
   overflow: hidden !important;
 }
 
-/* Область плавного исчезновения текста снизу */
+/* Градиентная маска снизу отключена по просьбе пользователя. */
 .main::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  height: 145px;
-  z-index: 28;
-  pointer-events: none;
-  background: linear-gradient(
-    to bottom,
-    transparent 0%,
-    rgba(16, 16, 20, 0.72) 55%,
-    #101014 100%
-  );
+  content: none !important;
+  display: none !important;
 }
 
 /* Само плавающее поле */
