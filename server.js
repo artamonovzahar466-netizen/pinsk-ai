@@ -4383,6 +4383,24 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
   try {
     const prompt = String(req.body.prompt || "").trim();
     const language = String(req.body.language || "ru-RU");
+    const role = String(req.user?.role || "FREE").toUpperCase();
+    const canUseAnnualDesignFeatures = role === "PRO_ANNUAL" || role === "OWNER";
+    const requestedStyle = String(req.body.designStyle || "auto").toLowerCase();
+    const allowedStyles = ["auto", "minimal", "premium", "3d", "glass"];
+    const designStyle = allowedStyles.includes(requestedStyle) ? requestedStyle : "auto";
+    const designVariant = Math.max(1, Math.min(3, Number.parseInt(req.body.designVariant, 10) || 1));
+
+    if (designVariant > 1 && !canUseAnnualDesignFeatures) {
+      return res.status(403).json({ error: "Несколько вариантов дизайна доступны в годовом Pinsk PRO и OWNER." });
+    }
+
+    const styleInstructions = {
+      auto: "Самостоятельно выбери наиболее подходящий уникальный стиль под тематику проекта.",
+      minimal: "Используй выразительный минимализм: строгая сетка, много воздуха, ясная типографика и сдержанная палитра.",
+      premium: "Используй премиальный арт-дирекшн: изысканная типографика, дорогая палитра, точные детали, визуальная глубина и аккуратные анимации.",
+      "3d": "Используй современную 3D-эстетику: объёмные композиции, глубину, мягкие тени и выразительные пространственные акценты без перегруза.",
+      glass: "Используй Glassmorphism: полупрозрачные стеклянные панели, деликатное размытие, световые границы и хороший контраст текста."
+    };
 
     const designLanguageInstruction =
       `Весь видимый текст сайта (заголовки, кнопки, меню, подписи, сообщения, формы и примеры) пиши на ${AI_LANGUAGE_NAMES[language] || "русском языке"}. Не используй английский для текста интерфейса, если выбран другой язык. Имена брендов и технические идентификаторы не переводи.`;
@@ -4502,6 +4520,9 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
     const systemPrompt =
       "Ты — ведущий frontend-разработчик, арт-директор и senior UI/UX-дизайнер. " +
       designLanguageInstruction + " " +
+      "Визуальный стиль: " + styleInstructions[designStyle] + " " +
+      "Это вариант дизайна номер " + designVariant + " из 3. Каждый номер должен иметь заметно отличающуюся композицию, палитру, типографику и расположение секций, сохраняя содержание задания. " +
+      "Обязательно реализуй полноценную адаптивность для мобильных телефонов, планшетов, ноутбуков и широких экранов; проверь отсутствие горизонтальной прокрутки, корректные размеры текста, меню и карточек на узких экранах. " +
       "Создавай не шаблонную заготовку, а законченный коммерческий сайт уровня сильной студии веб-дизайна. " +
       "Сначала продумай визуальную концепцию под конкретную тематику и бренд: композицию, цветовую систему, типографику, сетку, визуальную иерархию и пользовательский сценарий. " +
       "Дизайн должен быть выразительным и цельным: эффектный первый экран, крупные заголовки, качественные отступы, контрастные CTA, продуманные карточки, секции, состояния hover/focus и аккуратные детали. Не используй один и тот же шаблон для всех тематик. " +
