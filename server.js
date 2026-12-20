@@ -165,72 +165,43 @@ pool.on("error", error => {
 
 async function sendVerificationEmail(email, code) {
   try {
-    const apiKey = process.env.MAILJET_API_KEY;
-    const secretKey = process.env.MAILJET_SECRET_KEY;
-    const from = process.env.SMTP_FROM || process.env.RESEND_FROM;
+    const scriptUrl = process.env.GOOGLE_SCRIPT_URL;
+    const scriptSecret = process.env.GOOGLE_SCRIPT_SECRET;
 
-    if (!apiKey || !secretKey || !from) {
-      throw new Error("Mailjet is not configured. Check MAILJET_API_KEY, MAILJET_SECRET_KEY and SMTP_FROM.");
+    if (!scriptUrl || !scriptSecret) {
+      throw new Error("Google Apps Script is not configured. Check GOOGLE_SCRIPT_URL and GOOGLE_SCRIPT_SECRET.");
     }
 
-    const safeCode = String(code).replace(/[&<>"']/g, "");
-    const subject = "Код подтверждения Pinsk AI";
-
-    const html = `
-      <!DOCTYPE html>
-      <html lang="ru">
-      <head>
-        <meta charset="UTF-8">
-      </head>
-      <body style="margin:0;padding:30px;background:#101014;color:#f2f2f5;font-family:Arial,sans-serif;">
-        <div style="max-width:480px;margin:auto;padding:30px;background:#1d1d25;border-radius:16px;">
-          <h2 style="color:#a494ff;">Pinsk AI</h2>
-          <p>Ваш код подтверждения:</p>
-          <div style="font-size:32px;font-weight:bold;letter-spacing:8px;color:#a494ff;padding:20px 0;">
-            ${safeCode}
-          </div>
-          <p>Код действителен в течение 10 минут.</p>
-          <p style="color:#92929e;font-size:12px;">
-            Если вы не запрашивали этот код, просто проигнорируйте письмо.
-          </p>
-        </div>
-      </body>
-      </html>
-    `;
-
-    const response = await fetch("https://api.mailjet.com/v3.1/send", {
+    const response = await fetch(scriptUrl, {
       method: "POST",
       headers: {
-        "Authorization": "Basic " + Buffer.from(apiKey + ":" + secretKey).toString("base64"),
         "Content-Type": "application/json"
       },
       body: JSON.stringify({
-        Messages: [{
-          From: {
-            Email: from,
-            Name: "Pinsk AI"
-          },
-          To: [{ Email: email }],
-          Subject: subject,
-          HTMLPart: html,
-          TextPart: `Ваш код подтверждения Pinsk AI: ${safeCode}. Код действителен 10 минут.`
-        }]
-      })
+        secret: scriptSecret,
+        email: String(email).trim(),
+        code: String(code)
+      }),
+      redirect: "follow"
     });
 
-    const result = await response.json().catch(() => ({}));
-    const messageResult = result?.Messages?.[0];
-
-    if (!response.ok || messageResult?.Status !== "success") {
-      const details = messageResult?.Errors?.map(item => item.ErrorMessage).filter(Boolean).join("; ");
-      throw new Error(details || result?.ErrorMessage || `Mailjet API HTTP ${response.status}`);
+    const responseText = await response.text();
+    let result = {};
+    try {
+      result = JSON.parse(responseText);
+    } catch {
+      throw new Error("Google Apps Script returned an invalid response. Check that the web app is deployed with access set to Anyone.");
     }
 
-    console.log("Pinsk: письмо успешно отправлено через Mailjet API:", email);
+    if (!response.ok || result.success !== true) {
+      throw new Error(result.error || `Google Apps Script HTTP ${response.status}`);
+    }
+
+    console.log("Pinsk: письмо успешно отправлено через Google Apps Script:", email);
     return true;
 
   } catch (error) {
-    console.error("Pinsk Mailjet API email error:", error.message);
+    console.error("Pinsk Google Apps Script email error:", error.message);
     throw error;
   }
 }
