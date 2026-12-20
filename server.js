@@ -2007,9 +2007,14 @@ app.patch("/api/admin/users/:id", auth, requireOwner, async (req, res) => {
       await client.query("BEGIN");
 
       if (updates.role !== undefined) {
+        const allowedRoles = ["FREE", "PRO", "PRO_ANNUAL", "OWNER"];
+        if (!allowedRoles.includes(String(updates.role).toUpperCase())) {
+          await client.query("ROLLBACK");
+          return res.status(400).json({ error: "Недопустимый тариф пользователя." });
+        }
         await client.query(
           "UPDATE users SET role = $1 WHERE id = $2",
-          [updates.role, id]
+          [String(updates.role).toUpperCase(), id]
         );
       }
 
@@ -4390,8 +4395,8 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
     const designStyle = allowedStyles.includes(requestedStyle) ? requestedStyle : "auto";
     const designVariant = Math.max(1, Math.min(3, Number.parseInt(req.body.designVariant, 10) || 1));
 
-    if (designVariant > 1 && !canUseAnnualDesignFeatures) {
-      return res.status(403).json({ error: "Несколько вариантов дизайна доступны в годовом Pinsk PRO и OWNER." });
+    if ((designVariant > 1 || designStyle !== "auto") && !canUseAnnualDesignFeatures) {
+      return res.status(403).json({ error: "Расширенные стили и несколько вариантов дизайна доступны в годовом Pinsk PRO и OWNER." });
     }
 
     const styleInstructions = {
