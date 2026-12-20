@@ -60,6 +60,14 @@ let projects = readStorage(STORAGE.projects);
 let library = readStorage(STORAGE.library);
 
 let currentUser = null;
+let cachedUser = (() => {
+  try {
+    const value = JSON.parse(localStorage.getItem("pinsk_user_cache") || "null");
+    return value && typeof value.name === "string" ? value : null;
+  } catch {
+    return null;
+  }
+})();
 let currentChatId = null;
 let currentPage = "chat";
 let usageData = null;
@@ -1068,6 +1076,12 @@ async function checkAuth() {
     const data = await api("/api/auth/me");
 
     currentUser = data.user || null;
+    cachedUser = currentUser;
+    if (currentUser) localStorage.setItem("pinsk_user_cache", JSON.stringify({
+      name: currentUser.name,
+      role: currentUser.role,
+      email: currentUser.email
+    }));
     updateProfile();
 
     return Boolean(currentUser);
@@ -1077,12 +1091,16 @@ async function checkAuth() {
 
     if (error.status === 401) {
       currentUser = null;
+      cachedUser = null;
+      localStorage.removeItem("pinsk_user_cache");
       updateProfile();
       return false;
     }
 
     if (error.status === 403) {
       currentUser = null;
+      cachedUser = null;
+      localStorage.removeItem("pinsk_user_cache");
       updateProfile();
       toast(error.message);
       return false;
@@ -1105,6 +1123,8 @@ async function logout() {
   clearSelectedFiles();
 
   currentUser = null;
+  cachedUser = null;
+  localStorage.removeItem("pinsk_user_cache");
   usageData = null;
   currentChatId = null;
 
@@ -1117,14 +1137,15 @@ async function logout() {
    ========================================= */
 
 function updateProfile() {
-  const name = currentUser?.name || "Гость";
-  const role = String(currentUser?.role || "FREE").toUpperCase();
+  const displayUser = currentUser || cachedUser;
+  const name = displayUser?.name || "Гость";
+  const role = String(displayUser?.role || "FREE").toUpperCase();
 
   if ($("profileName")) $("profileName").textContent = name;
   if ($("avatar")) $("avatar").textContent = name.charAt(0).toUpperCase();
 
   if ($("profileButton")) {
-    $("profileButton").title = currentUser
+    $("profileButton").title = displayUser
       ? `${name} · ${role}`
       : "Войти";
   }
@@ -5602,6 +5623,11 @@ async function init() {
   installVoiceButton();
   installComposerControls();
   renderAttachmentPreview();
+
+  // Мгновенно восстанавливаем только отображаемое имя из локального кэша.
+  // Доступ к API и права всё равно подтверждаются серверной сессией.
+  updateProfile();
+  document.body.classList.add("pinsk-auth-ready");
 
   // Показываем интерфейс сразу: локальная история уже доступна из localStorage.
   renderHistory();
