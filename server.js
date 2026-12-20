@@ -3757,7 +3757,7 @@ app.post(
 
         const sendEvent = (event, payload) => {
           if (!res.writableEnded && !res.destroyed) {
-            res.write(`event: ${event}\\ndata: ${JSON.stringify(payload)}\\n\\n`);
+            res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
           }
         };
 
@@ -3863,7 +3863,7 @@ app.post(
 
       if (res.headersSent) {
         if (!res.writableEnded && !res.destroyed) {
-          res.write(`event: error\\ndata: ${JSON.stringify({ error: errorMessage })}\\n\\n`);
+          res.write(`event: error\ndata: ${JSON.stringify({ error: errorMessage })}\n\n`);
           res.end();
         }
       } else {
