@@ -2411,10 +2411,12 @@ function renderStudio() {
             <label style="display:flex;flex-direction:column;gap:6px">Стиль оформления
               <select id="studioDesignStyle">
                 <option value="auto">На усмотрение Pinsk AI</option>
-                <option value="minimal">Минимализм</option>
-                <option value="premium">Премиум</option>
-                <option value="3d">3D</option>
-                <option value="glass">Glassmorphism</option>
+                ${canUseAnnualDesignFeatures ? `
+                  <option value="minimal">Минимализм</option>
+                  <option value="premium">Премиум</option>
+                  <option value="3d">3D</option>
+                  <option value="glass">Glassmorphism</option>
+                ` : ""}
               </select>
             </label>
             ${canUseAnnualDesignFeatures ? `<label style="display:flex;flex-direction:column;gap:6px">Вариант дизайна
