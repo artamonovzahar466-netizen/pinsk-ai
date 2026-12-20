@@ -5603,24 +5603,30 @@ async function init() {
   installComposerControls();
   renderAttachmentPreview();
 
-  // Сначала восстанавливаем сессию, затем показываем интерфейс.
+  // Показываем интерфейс сразу: локальная история уже доступна из localStorage.
+  renderHistory();
+  renderPage("chat");
+  document.body.classList.add("pinsk-ready");
+
+  // Проверяем сессию в фоне, не блокируя отображение чата.
   const authResult = await checkAuth();
 
   if (authResult === true) {
-    await Promise.all([loadUsage(), loadHistory()]);
-    renderPage("chat");
+    document.body.classList.add("pinsk-auth-ready");
+    // Синхронизируем историю и лимиты параллельно, не задерживая интерфейс.
+    Promise.all([loadUsage(), loadHistory()]).catch(error => {
+      console.error("Синхронизация аккаунта:", error);
+    });
 
   } else if (authResult === false) {
+    document.body.classList.add("pinsk-auth-ready");
     showAuth("login");
 
   } else {
+    document.body.classList.add("pinsk-auth-ready");
     updateProfile();
     toast("Сервер временно недоступен. Попробуй обновить страницу.");
-    renderPage("chat");
   }
-
-  // Не показываем гостевой экран до завершения восстановления аккаунта и истории.
-  document.body.classList.add("pinsk-ready");
 
   try {
     const status = await api("/api/status");
