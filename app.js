@@ -5602,22 +5602,25 @@ async function init() {
   installVoiceButton();
   installComposerControls();
   renderAttachmentPreview();
-  updateProfile();
 
+  // Сначала восстанавливаем сессию, затем показываем интерфейс.
   const authResult = await checkAuth();
 
   if (authResult === true) {
-    await loadUsage();
-    await loadHistory();
+    await Promise.all([loadUsage(), loadHistory()]);
     renderPage("chat");
 
   } else if (authResult === false) {
     showAuth("login");
 
   } else {
+    updateProfile();
     toast("Сервер временно недоступен. Попробуй обновить страницу.");
     renderPage("chat");
   }
+
+  // Не показываем гостевой экран до завершения восстановления аккаунта и истории.
+  document.body.classList.add("pinsk-ready");
 
   try {
     const status = await api("/api/status");
