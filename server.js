@@ -3225,6 +3225,120 @@ async function askAI(messages, externalSignal = null) {
 }
 
 
+/* ==========================================
+   STREAMING CHAT — GEMINI SSE
+   ========================================== */
+async function askAIStream(messages, onChunk, externalSignal = null) {
+  const systemText = messages
+    .filter(message => message.role === "system")
+    .map(message => typeof message.content === "string"
+      ? message.content
+      : String(message.content || "")
+    )
+    .filter(Boolean)
+    .join("\n\n");
+
+  const contents = convertToGeminiContents(messages);
+  if (!contents.length) throw new Error("Нет сообщений для отправки в Gemini.");
+
+  const hasVisualInput = contents.some(message =>
+    (message.parts || []).some(part => Boolean(part.inlineData || part.fileData))
+  );
+  const requestModel = hasVisualInput ? VISION_MODEL : MODEL;
+  let completeAnswer = "";
+
+  return executeWithKeyRotation(
+    pool,
+    async (apiKey, { signal }) => {
+      const requestSignals = [signal, externalSignal].filter(Boolean);
+      const requestSignal = requestSignals.length > 1
+        ? AbortSignal.any(requestSignals)
+        : requestSignals[0];
+
+      const response = await fetchGeminiWithRetry(
+        `https://generativelanguage.googleapis.com/v1beta/models/${requestModel}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+            contents,
+            generationConfig: { maxOutputTokens: hasVisualInput ? 8192 : 2048 }
+          }),
+          signal: requestSignal
+        }
+      );
+
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        const error = new Error(data?.error?.message || `Gemini API вернул HTTP ${response.status}`);
+        error.status = response.status;
+        throw error;
+      }
+      if (!response.body) throw new Error("Gemini не открыл потоковую передачу ответа.");
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let attemptAnswer = "";
+
+      const consumeEvent = rawEvent => {
+        const dataLines = rawEvent.split("\n")
+          .filter(line => line.startsWith("data:"))
+          .map(line => line.slice(5).trim());
+        if (!dataLines.length) return;
+        const payload = dataLines.join("\n");
+        if (!payload || payload === "[DONE]") return;
+        let packet;
+        try { packet = JSON.parse(payload); } catch { return; }
+        if (packet.error) {
+          const error = new Error(packet.error.message || "Ошибка потоковой генерации Gemini.");
+          error.status = packet.error.code || 500;
+          throw error;
+        }
+        const textPart = (packet.candidates?.[0]?.content?.parts || [])
+          .filter(part => typeof part.text === "string")
+          .map(part => part.text)
+          .join("");
+        if (textPart) {
+          attemptAnswer += textPart;
+          completeAnswer = attemptAnswer;
+          onChunk(textPart);
+        }
+      };
+
+      try {
+        while (true) {
+          if (requestSignal?.aborted) {
+            const abortError = new Error("Генерация остановлена.");
+            abortError.name = "AbortError";
+            throw abortError;
+          }
+          const { value, done } = await reader.read();
+          buffer += decoder.decode(value || new Uint8Array(), { stream: !done }).replace(/\r\n/g, "\n");
+          let boundary;
+          while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+            const event = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            consumeEvent(event);
+          }
+          if (done) break;
+        }
+        if (buffer.trim()) consumeEvent(buffer);
+      } finally {
+        if (requestSignal?.aborted) {
+          try { await reader.cancel(); } catch {}
+        }
+      }
+
+      if (!attemptAnswer.trim()) throw new Error("Gemini не вернул текстовый ответ.");
+      return attemptAnswer.trim();
+    },
+    { maxAttempts: 5 }
+  );
+}
+
+
 // Голосовой вывод выполняется встроенной озвучкой браузера (SpeechSynthesis).
 // Внешний TTS-провайдер и API-ключ для голосового режима не требуются.
 
@@ -3621,13 +3735,85 @@ app.post(
         "Учитывай историю переписки и сохранённую память, когда они относятся к запросу." +
         (context ? "\n\nКонтекст памяти пользователя:\n" + context.slice(0, 3000) : "");
 
-      const answer = await askAI([
+      const chatMessages = [
         {
           role: "system",
           content: files.length > 0 ? fullSystemPrompt : compactSystemPrompt
         },
         ...history
-      ]);
+      ];
+
+      if (!isVoiceMode && String(req.body.stream || "") === "true") {
+        const streamController = new AbortController();
+        let answer = "";
+        let saved = false;
+
+        res.status(200);
+        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+        res.setHeader("Cache-Control", "no-cache, no-transform");
+        res.setHeader("Connection", "keep-alive");
+        res.setHeader("X-Accel-Buffering", "no");
+        res.flushHeaders?.();
+
+        const sendEvent = (event, payload) => {
+          if (!res.writableEnded && !res.destroyed) {
+            res.write(`event: ${event}\\ndata: ${JSON.stringify(payload)}\\n\\n`);
+          }
+        };
+
+        res.on("close", () => {
+          if (!res.writableEnded) streamController.abort();
+        });
+
+        sendEvent("meta", { conversationId, model: MODEL });
+
+        try {
+          answer = await askAIStream(chatMessages, chunk => {
+            answer += chunk;
+            sendEvent("chunk", { text: chunk });
+          }, streamController.signal);
+
+          answer = answer || "";
+          await pool.query(`
+            INSERT INTO messages (conversation_id, role, content)
+            VALUES ($1, 'assistant', $2)
+          `, [conversationId, answer]);
+          saved = true;
+
+          const usage = await getUsage(userId);
+          sendEvent("done", {
+            answer,
+            conversationId,
+            model: MODEL,
+            files: fileDescriptions,
+            usage: {
+              plan: req.user.role,
+              messagesUsed: usage.messages,
+              messagesLimit: limits.messages === Infinity ? "unlimited" : limits.messages,
+              messagesRemaining: limits.messages === Infinity
+                ? "unlimited"
+                : Math.max(0, limits.messages - usage.messages)
+            }
+          });
+          return res.end();
+        } catch (streamError) {
+          if (answer.trim() && !saved) {
+            await pool.query(`
+              INSERT INTO messages (conversation_id, role, content)
+              VALUES ($1, 'assistant', $2)
+            `, [conversationId, answer]).catch(dbError =>
+              console.error("Не удалось сохранить частичный ответ:", dbError.message)
+            );
+          }
+          if (streamError.name !== "AbortError" && !streamController.signal.aborted) {
+            console.error("Pinsk streaming chat error:", streamError.message);
+            sendEvent("error", { error: streamError.message || "Ошибка потоковой генерации." });
+          }
+          return res.end();
+        }
+      }
+
+      const answer = await askAI(chatMessages);
 
       await pool.query(`
         INSERT INTO messages (conversation_id, role, content)
@@ -3669,13 +3855,20 @@ app.post(
         ? 400
         : ([429, 502, 503, 504, 529].includes(error.status) ? 503 : 500);
 
-      res.status(status).json({
-        error: error instanceof multer.MulterError
-          ? "Ошибка загрузки файла: " + error.message
-          : status === 503
-            ? "Gemini временно перегружен (HTTP 503/UNAVAILABLE). API-ключи могут быть исправны; сервер уже повторил запрос. Попробуй ещё раз через минуту."
-            : "Ошибка ИИ-сервера. Проверь настройки модели и API."
-      });
+      const errorMessage = error instanceof multer.MulterError
+        ? "Ошибка загрузки файла: " + error.message
+        : status === 503
+          ? "Gemini временно перегружен (HTTP 503/UNAVAILABLE). API-ключи могут быть исправны; сервер уже повторил запрос. Попробуй ещё раз через минуту."
+          : "Ошибка ИИ-сервера. Проверь настройки модели и API.";
+
+      if (res.headersSent) {
+        if (!res.writableEnded && !res.destroyed) {
+          res.write(`event: error\\ndata: ${JSON.stringify({ error: errorMessage })}\\n\\n`);
+          res.end();
+        }
+      } else {
+        res.status(status).json({ error: errorMessage });
+      }
     }
   }
 );
