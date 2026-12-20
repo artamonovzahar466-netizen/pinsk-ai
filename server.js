@@ -220,12 +220,18 @@ const LEGACY_API_KEY = process.env.GEMINI_API_KEY;
 
 const LIMITS = {
   FREE: {
-    messages: 100,
+    messages: 500,
     images: 5,
     files: 5,
-    websites: 10
+    websites: 3
   },
   PRO: {
+    messages: Infinity,
+    images: 100,
+    files: 100,
+    websites: 20
+  },
+  PRO_ANNUAL: {
     messages: Infinity,
     images: Infinity,
     files: Infinity,
@@ -241,27 +247,43 @@ const LIMITS = {
 
 const PLAN_FEATURES = {
   FREE: [
-    "До 100 сообщений в день",
+    "До 500 сообщений в день",
     "До 5 изображений в день",
     "До 5 файлов в день",
-    "До 10 созданных сайтов всего",
+    "До 3 созданных сайтов в день",
+    "Доработка созданных сайтов",
+    "Голосовой режим",
     "История чатов",
     "Базовые возможности Pinsk AI"
   ],
   PRO: [
     "Безлимитные сообщения",
-    "Безлимитная генерация изображений",
-    "Безлимитная обработка файлов",
-    "Безлимитное создание сайтов",
+    "До 100 генераций изображений в день",
+    "До 100 файлов в день",
+    "До 20 созданных сайтов в день",
+    "Доработка созданных сайтов",
+    "Голосовой режим",
     "Проекты и библиотека",
     "Глубокое рассуждение",
-    "Голосовое общение",
     "Расширенные инструменты"
   ],
-  OWNER: [
-    "Все возможности Pinsk PRO",
-    "Безлимитное использование",
+  PRO_ANNUAL: [
+    "Безлимитные сообщения, изображения и файлы",
     "Безлимитное создание сайтов",
+    "Доработка созданных сайтов",
+    "Голосовой режим",
+    "Несколько вариантов дизайна сайта",
+    "Адаптация под компьютер, планшет и телефон",
+    "Расширенные стили: 3D, Glassmorphism, минимализм и премиум",
+    "Проекты и библиотека",
+    "Глубокое рассуждение"
+  ],
+  OWNER: [
+    "Все возможности годового Pinsk PRO",
+    "Безлимитное использование",
+    "Несколько вариантов дизайна сайта",
+    "Адаптация под компьютер, планшет и телефон",
+    "Расширенные стили оформления",
     "Админ-панель",
     "Управление пользователями",
     "Статистика платформы",
@@ -391,9 +413,13 @@ async function initializeDatabase() {
     CREATE TABLE IF NOT EXISTS design_usage (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       generated_count INTEGER NOT NULL DEFAULT 0,
+      usage_date DATE,
       last_started_at INTEGER NOT NULL DEFAULT 0,
       generation_in_progress BOOLEAN NOT NULL DEFAULT FALSE
     );
+
+    ALTER TABLE design_usage
+      ADD COLUMN IF NOT EXISTS usage_date DATE;
 
     CREATE TABLE IF NOT EXISTS design_refine_cooldowns (
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
@@ -2241,59 +2267,62 @@ async function releaseMessage(userId) {
 }
 
 function limitsFor(user) {
-  return LIMITS[user.role] || LIMITS.FREE;
+  return LIMITS[String(user?.role || "FREE").toUpperCase()] || LIMITS.FREE;
 }
 
-// Website generation: EVERY plan (FREE, PRO and OWNER) has a strict
-// 300-second (5-minute) cooldown. FREE additionally has a lifetime limit
-// of 10 successful sites; PRO/OWNER have no total-count limit.
-// Timestamps are Unix seconds to match the existing INTEGER database column.
+// Daily website-generation quotas. Only one generation per account may run at a time.
 async function reserveWebsiteGeneration(user) {
   const userId = String(user?.id || "");
-  const role = String(user?.role || "FREE").toUpperCase();
-  const unlimited = role === "PRO" || role === "OWNER";
+  const limits = limitsFor(user);
+  const limit = limits.websites;
+  const unlimited = limit === Infinity;
+  const today = usageDate();
   const now = Math.floor(Date.now() / 1000);
 
   await pool.query(`
-    INSERT INTO design_usage (user_id)
-    VALUES ($1)
+    INSERT INTO design_usage (user_id, usage_date)
+    VALUES ($1, $2::DATE)
     ON CONFLICT (user_id) DO NOTHING
-  `, [userId]);
+  `, [userId, today]);
 
   const reserved = await pool.query(`
     UPDATE design_usage
-    SET last_started_at = $2,
+    SET usage_date = $2::DATE,
+        generated_count = CASE
+          WHEN usage_date IS DISTINCT FROM $2::DATE THEN 0
+          ELSE generated_count
+        END,
+        last_started_at = $3,
         generation_in_progress = TRUE
     WHERE user_id = $1
-      AND (generation_in_progress = FALSE OR last_started_at < $2 - 300)
-      AND (last_started_at = 0 OR last_started_at <= $2 - 300)
-      AND ($3::BOOLEAN = TRUE OR generated_count < 10)
+      AND generation_in_progress = FALSE
+      AND (
+        $4::BOOLEAN = TRUE
+        OR usage_date IS DISTINCT FROM $2::DATE
+        OR generated_count < $5
+      )
     RETURNING generated_count
-  `, [userId, now, unlimited]);
+  `, [userId, today, now, unlimited, unlimited ? 0 : limit]);
 
   if (reserved.rowCount === 1) {
     return { allowed: true, generated: Number(reserved.rows[0].generated_count) || 0 };
   }
 
   const currentResult = await pool.query(`
-    SELECT generated_count, last_started_at, generation_in_progress
+    SELECT generated_count, usage_date, generation_in_progress
     FROM design_usage
     WHERE user_id = $1
   `, [userId]);
   const current = currentResult.rows[0] || {};
-  const generated = Number(current.generated_count) || 0;
-  const lastStartedAt = Number(current.last_started_at) || 0;
+  const generated = current.usage_date === today
+    ? Number(current.generated_count) || 0
+    : 0;
 
-  if (!unlimited && generated >= 10) {
-    return { allowed: false, reason: "limit", generated, limit: 10 };
+  if (!unlimited && generated >= limit) {
+    return { allowed: false, reason: "limit", generated, limit };
   }
 
-  if (current.generation_in_progress && lastStartedAt >= now - 300) {
-    return { allowed: false, reason: "busy", generated };
-  }
-
-  const retryAfter = Math.max(1, Math.ceil(lastStartedAt + 300 - now));
-  return { allowed: false, reason: "cooldown", generated, retryAfter };
+  return { allowed: false, reason: "busy", generated };
 }
 
 async function completeWebsiteGeneration(userId) {
@@ -2369,11 +2398,17 @@ app.get("/api/plans", (req, res) => {
       },
       PRO: {
         name: "Pinsk PRO",
-        monthlyPrice: 2990,
-        annualPrice: 30498,
-        period: "KZT",
+        monthlyPrice: 549,
+        period: "RUB",
         limits: serializableLimits(LIMITS.PRO),
         features: PLAN_FEATURES.PRO
+      },
+      PRO_ANNUAL: {
+        name: "Pinsk PRO — годовой",
+        annualPrice: 5490,
+        period: "RUB",
+        limits: serializableLimits(LIMITS.PRO_ANNUAL),
+        features: PLAN_FEATURES.PRO_ANNUAL
       },
       OWNER: {
         name: "OWNER",
@@ -4391,24 +4426,16 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
 
       if (websiteReservation.reason === "limit") {
         return res.status(403).json({
-          error: "Ты использовал все 10 бесплатных генераций сайтов. Перейди на Pinsk PRO, чтобы создавать сайты без ограничения по количеству.",
-          code: "FREE_WEBSITE_LIMIT_REACHED",
+          error: `Дневной лимит создания сайтов исчерпан: ${websiteReservation.limit} в день.`,
+          code: "DAILY_WEBSITE_LIMIT_REACHED",
           used: websiteReservation.generated,
-          limit: 10
+          limit: websiteReservation.limit
         });
       }
 
-      if (websiteReservation.reason === "busy") {
-        return res.status(409).json({
-          error: "Создание сайта уже выполняется. Дождись завершения текущей генерации.",
-          code: "WEBSITE_GENERATION_IN_PROGRESS"
-        });
-      }
-
-      return res.status(429).json({
-        error: `Следующий сайт можно создавать через ${websiteReservation.retryAfter} сек.`,
-        code: "WEBSITE_COOLDOWN",
-        retryAfter: websiteReservation.retryAfter
+      return res.status(409).json({
+        error: "Создание сайта уже выполняется. Дождись завершения текущей генерации.",
+        code: "WEBSITE_GENERATION_IN_PROGRESS"
       });
     }
 
