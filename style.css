@@ -1403,10 +1403,31 @@ button {
   overflow: hidden !important;
 }
 
-/* Градиентная маска снизу отключена по просьбе пользователя. */
+/* Градиент только под плавающим полем ввода, не на всю ширину чата. */
 .main::after {
   content: none !important;
   display: none !important;
+}
+
+.main .composer-area {
+  isolation: isolate;
+}
+
+.main .composer-area::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 125px;
+  z-index: -1;
+  pointer-events: none;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    rgba(16, 16, 20, 0.72) 55%,
+    #101014 100%
+  );
 }
 
 /* Само плавающее поле */
