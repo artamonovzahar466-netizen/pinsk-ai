@@ -1910,6 +1910,81 @@ function isImageGenerationRequest(value) {
     (action.test(text) && image.test(text));
 }
 
+
+async function requestChatStream(formData, signal, onChunk) {
+  const response = await window.fetch.call(window, "/api/chat", {
+    method: "POST",
+    body: formData,
+    credentials: "include",
+    signal,
+    headers: { "Accept": "text/event-stream, application/json" }
+  });
+
+  const contentType = response.headers.get("content-type") || "";
+  if (!response.ok) {
+    const errorData = await response.json().catch(async () => ({
+      error: await response.text().catch(() => "Ошибка сервера.")
+    }));
+    throw new Error(errorData.error || `Ошибка ${response.status}`);
+  }
+
+  // Быстрые локальные приветствия пока возвращаются обычным JSON.
+  if (contentType.includes("application/json")) {
+    const data = await response.json();
+    if (data.answer) onChunk(data.answer);
+    return data;
+  }
+
+  if (!response.body) throw new Error("Браузер не поддерживает потоковую передачу ответа.");
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let result = null;
+
+  const processEvent = raw => {
+    let eventName = "message";
+    const dataLines = [];
+    for (const line of raw.split("\n")) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    let payload;
+    try { payload = JSON.parse(dataLines.join("\n")); }
+    catch { return; }
+
+    if (eventName === "chunk" && typeof payload.text === "string") {
+      onChunk(payload.text);
+    } else if (eventName === "meta" && payload.conversationId) {
+      currentChatId = payload.conversationId;
+    } else if (eventName === "done") {
+      result = payload;
+    } else if (eventName === "error") {
+      throw new Error(payload.error || "Ошибка потоковой генерации.");
+    }
+  };
+
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value || new Uint8Array(), { stream: !done }).replace(/\r\n/g, "\n");
+    let boundary;
+    while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+      const raw = buffer.slice(0, boundary);
+      buffer = buffer.slice(boundary + 2);
+      processEvent(raw);
+    }
+    if (done) break;
+  }
+  if (buffer.trim()) processEvent(buffer);
+  if (!result) {
+    const error = new Error("Поток завершился до получения полного ответа.");
+    error.name = signal?.aborted ? "AbortError" : "StreamIncompleteError";
+    throw error;
+  }
+  return result;
+}
+
 async function sendMessage(value, options = {}) {
   if (!currentUser) return showAuth("login");
   if (isSending) return;
@@ -1940,6 +2015,8 @@ async function sendMessage(value, options = {}) {
   const loading = options.voiceSession ? null : createLoadingMessage(
     generateImage ? "Pinsk создаёт изображение..." : "Pinsk думает..."
   );
+  let streamedText = "";
+  let streamedTextElement = null;
 
   try {
     if (generateImage) {
@@ -2005,10 +2082,16 @@ async function sendMessage(value, options = {}) {
           window.clearTimeout(voiceRequestTimer);
         }
       } else {
-        data = await api("/api/chat", {
-          method: "POST",
-          body: formData,
-          signal: activeChatController?.signal
+        formData.append("stream", "true");
+        loading?.remove();
+        renderMessage("assistant", "");
+        const messageNodes = $("messages")?.querySelectorAll(".assistant-message .message-text");
+        streamedTextElement = messageNodes?.[messageNodes.length - 1] || null;
+        if (streamedTextElement) streamedTextElement.textContent = " ";
+        data = await requestChatStream(formData, activeChatController?.signal, chunk => {
+          streamedText += chunk;
+          if (streamedTextElement) streamedTextElement.innerHTML = renderMarkdown(streamedText);
+          scrollChatToBottom("smooth");
         });
       }
 
@@ -2017,12 +2100,13 @@ async function sendMessage(value, options = {}) {
 
       loading?.remove();
 
-      const answer = data.answer || "Нет ответа.";
+      const answer = data.answer || streamedText || "Нет ответа.";
 
       if (options.voiceSession) {
         if (options.speak) await speakAnswer(answer);
       } else {
-        renderMessage("assistant", answer);
+        if (!streamedText) renderMessage("assistant", answer);
+        else autoSaveAssistantArtifacts(answer, "");
         if (options.speak) speakAnswer(answer);
       }
 
@@ -2035,8 +2119,10 @@ async function sendMessage(value, options = {}) {
   } catch (error) {
     loading?.remove();
     if (error?.name === "AbortError" || activeChatController?.signal.aborted) {
-      if (!options.voiceSession) renderMessage("assistant", "Генерация остановлена. Можешь дописать запрос и отправить его снова.");
-      else setVoiceStatus("Запрос остановлен.", "idle");
+      if (!options.voiceSession) {
+        if (!streamedText) renderMessage("assistant", "Генерация остановлена. Можешь дописать запрос и отправить его снова.");
+        loadHistory();
+      } else setVoiceStatus("Запрос остановлен.", "idle");
     } else if (options.voiceSession) {
       setVoiceStatus("Ошибка голосового ответа: " + error.message, "error");
       toast(error.message);
