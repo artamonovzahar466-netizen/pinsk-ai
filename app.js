@@ -2374,6 +2374,8 @@ function renderStudio() {
   studioHistory = Array.isArray(saved.history) ? saved.history.slice(0, 30) : [];
   studioCurrentVersionId = saved.currentVersionId || studioHistory[0]?.id || null;
   const hasWebsite = Boolean(studioFiles.html || studioFiles.css || studioFiles.js);
+  const canUseAnnualDesignFeatures =
+    String(currentUser?.role || "").toUpperCase() === "PRO_ANNUAL" || isOwner();
 
   view.innerHTML = `
     <div class="page-content studio-page">
@@ -2404,7 +2406,22 @@ function renderStudio() {
       </section>
       <section class="studio-panel" id="studioWebsitePanel" ${studioActiveMode !== "website" ? "" : ""} ${studioActiveMode !== "website" ? "hidden" : ""}>
         <div class="studio-panel-heading"><div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div></div>
-        <form id="studioWebsiteForm" class="studio-prompt-form"><label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label><textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea><div class="studio-form-footer"><span>До 5000 символов</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div></form>
+        <form id="studioWebsiteForm" class="studio-prompt-form"><label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label><textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea>
+          <div class="studio-design-options" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:12px 0">
+            <label style="display:flex;flex-direction:column;gap:6px">Стиль оформления
+              <select id="studioDesignStyle">
+                <option value="auto">На усмотрение Pinsk AI</option>
+                <option value="minimal">Минимализм</option>
+                <option value="premium">Премиум</option>
+                <option value="3d">3D</option>
+                <option value="glass">Glassmorphism</option>
+              </select>
+            </label>
+            ${canUseAnnualDesignFeatures ? `<label style="display:flex;flex-direction:column;gap:6px">Вариант дизайна
+              <select id="studioDesignVariant"><option value="1">Вариант 1</option><option value="2">Вариант 2</option><option value="3">Вариант 3</option></select>
+            </label>` : ""}
+          </div>
+          <div class="studio-form-footer"><span>Адаптивная версия для компьютера, планшета и телефона</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div></form>
         <div id="studioWebsiteStatus" class="studio-status" role="status" aria-live="polite"></div>
         <section id="studioAiRefine" class="studio-ai-refine" ${hasWebsite ? "" : "hidden"} style="margin:16px 0;padding:16px;border:1px solid var(--border-color,rgba(255,255,255,.12));border-radius:14px;background:var(--panel-bg,rgba(255,255,255,.035))">
           <div style="display:flex;align-items:center;gap:9px;margin-bottom:8px"><strong>✦ Pinsk AI — доработка сайта</strong><span style="font-size:12px;opacity:.7">Изменяет текущий проект</span></div>
@@ -2680,7 +2697,12 @@ async function generateStudioWebsite(event) {
   try {
     const data = await api("/api/design/generate", {
       method: "POST",
-      body: JSON.stringify({ prompt, language })
+      body: JSON.stringify({
+        prompt,
+        language,
+        designStyle: $("studioDesignStyle")?.value || "auto",
+        designVariant: $("studioDesignVariant")?.value || "1"
+      })
     });
 
     const files = {
