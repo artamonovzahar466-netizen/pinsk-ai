@@ -2085,9 +2085,14 @@ async function sendMessage(value, options = {}) {
         formData.append("stream", "true");
         loading?.remove();
         renderMessage("assistant", "");
-        const messageNodes = $("messages")?.querySelectorAll(".assistant-message .message-text");
-        streamedTextElement = messageNodes?.[messageNodes.length - 1] || null;
-        if (streamedTextElement) streamedTextElement.textContent = " ";
+        const messageNodes = $("messages")?.querySelectorAll(".assistant-message");
+        const lastAssistantMessage = messageNodes?.[messageNodes.length - 1];
+        streamedTextElement = lastAssistantMessage?.querySelector(".message-text") || null;
+        if (!streamedTextElement && lastAssistantMessage) {
+          streamedTextElement = document.createElement("div");
+          streamedTextElement.className = "message-text";
+          lastAssistantMessage.querySelector(".message-content")?.appendChild(streamedTextElement);
+        }
         data = await requestChatStream(formData, activeChatController?.signal, chunk => {
           streamedText += chunk;
           if (streamedTextElement) streamedTextElement.innerHTML = renderMarkdown(streamedText);
