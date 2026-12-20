@@ -685,6 +685,17 @@ async function executeWithKeyRotation(
       return result;
 
     } catch (error) {
+      if (error?.name === "AbortError") {
+        await recordKeyResultAndRelease(
+          db,
+          key.id,
+          key.leaseToken,
+          { success: true }
+        );
+        finished = true;
+        throw error;
+      }
+
       lastError = error;
 
       const status = getErrorStatus(error);
