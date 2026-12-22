@@ -1845,6 +1845,36 @@ app.post("/api/live/:roomId/leave", auth, (req, res) => {
   return res.json({ success: true });
 });
 
+app.post("/api/auth/update-name", auth, async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+
+    const name = String(req.body.name || "").trim();
+    if (name.length < 2 || name.length > 50) {
+      return res.status(400).json({
+        error: "Имя должно содержать от 2 до 50 символов."
+      });
+    }
+
+    const result = await pool.query(
+      "UPDATE users SET name = $1 WHERE id = $2 RETURNING id, name, email, role, created_at, is_blocked",
+      [name, req.user.id]
+    );
+
+    const user = result.rows[0];
+    if (!user) {
+      return res.status(404).json({ error: "Аккаунт не найден." });
+    }
+
+    return res.json({ success: true, user: publicUser(user) });
+  } catch (error) {
+    console.error("Update profile name error:", error.message);
+    return res.status(500).json({
+      error: "Не удалось изменить имя."
+    });
+  }
+});
+
 app.get("/api/auth/me", auth, async (req, res) => {
   try {
     res.setHeader("Cache-Control", "no-store");
