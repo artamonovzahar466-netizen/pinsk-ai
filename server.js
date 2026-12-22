@@ -2018,7 +2018,7 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
   res.setHeader("X-Accel-Buffering", "no");
   if (typeof res.flushHeaders === "function") res.flushHeaders();
   const send = (event, payload, id) => {
-    if (!res.writableEnded) res.write((id ? "id: " + id + "\\n" : "") + "event: " + event + "\\ndata: " + JSON.stringify(payload) + "\\n\\n");
+    if (!res.writableEnded) res.write((id ? "id: " + id + "\n" : "") + "event: " + event + "\ndata: " + JSON.stringify(payload) + "\n\n");
   };
   send("joined", {
     self: { id: clientId, name: String(req.user.name || "Участник").slice(0, 50) },
@@ -2055,7 +2055,7 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
           break;
         }
       }
-      if (!res.writableEnded) res.write(": ping\\n\\n");
+      if (!res.writableEnded) res.write(": ping\n\n");
     } catch (error) {
       console.error("Pinsk Live event polling:", error.message);
     } finally {
