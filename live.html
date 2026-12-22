@@ -85,9 +85,10 @@ $("screen").onclick=async()=>{
     screenTrack=track;
     if(!localStream)localStream=new MediaStream();
     localStream.addTrack(cameraTrack);localStream.addTrack(track);
-    const selfTile=tile(clientId,"Вы · экран",localStream);
+    const selfTile=tile(clientId,"Вы · экран");
     selfTile.cameraTrackId=cameraTrack.id;selfTile.screenTrackId=track.id;
     selfTile.label.textContent="Вы · экран";
+    tile(clientId,"Вы · экран",localStream);
     for(const id of pcs.keys())signal(id,{screenShare:true,screenTrackId:track.id,cameraTrackId:cameraTrack.id}).catch(()=>{});
     for(const pc of pcs.values()){pc.addTrack(cameraTrack,new MediaStream([cameraTrack]));pc.addTrack(track,new MediaStream([track]))}
     $("screen").textContent="⏹️";
