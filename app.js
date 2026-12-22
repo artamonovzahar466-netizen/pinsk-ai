@@ -1183,10 +1183,52 @@ function showProfile() {
       <p>${escapeHTML(currentUser.email)}</p>
       <p>Тариф: ${escapeHTML(role)}</p>
       ${role === "OWNER" ? "<p>Владелец Pinsk AI. Полный доступ без ограничений.</p>" : ""}
+      <button class="secondary-button" id="profileEditName">Изменить имя</button>
       <button class="secondary-button" id="profilePlans">Тарифы</button>
       <button class="secondary-button" id="profileLogout">Выйти</button>
     </div>
   `);
+
+  $("profileEditName").onclick = () => {
+    showModal(`
+      <div class="profile-modal">
+        <h2>Изменить имя</h2>
+        <label for="profileNewName">Новое имя</label>
+        <input id="profileNewName" type="text" maxlength="50" minlength="2" value="${escapeHTML(currentUser.name)}" autocomplete="name">
+        <button class="primary-button" id="profileSaveName" type="button">Сохранить</button>
+      </div>
+    `);
+    $("profileSaveName").onclick = async () => {
+      const button = $("profileSaveName");
+      const name = String($("profileNewName")?.value || "").trim();
+      if (name.length < 2 || name.length > 50) {
+        toast("Имя должно содержать от 2 до 50 символов.");
+        return;
+      }
+      button.disabled = true;
+      try {
+        const result = await api("/api/auth/update-name", {
+          method: "POST",
+          body: JSON.stringify({ name })
+        });
+        currentUser = result.user;
+        cachedUser = result.user;
+        localStorage.setItem("pinsk_user_cache", JSON.stringify({
+          name: currentUser.name,
+          role: currentUser.role,
+          email: currentUser.email
+        }));
+        updateProfile();
+        showProfile();
+        toast("Имя успешно изменено.");
+      } catch (error) {
+        toast(error.message || "Не удалось изменить имя.");
+        button.disabled = false;
+      }
+    };
+    $("profileNewName")?.focus();
+    $("profileNewName")?.select();
+  };
 
   $("profilePlans").onclick = () => {
     closeModal();
@@ -4577,6 +4619,22 @@ function initEvents() {
   $("mobileMenu")?.addEventListener("click", () => {
     $("sidebar")?.classList.toggle("open");
   });
+
+  // На телефонах надёжно обрабатываем выбор раздела из открытой боковой панели.
+  $("sidebar")?.addEventListener("click", event => {
+    if (window.innerWidth > 760) return;
+    const item = event.target.closest(".nav-item[data-page]");
+    if (item) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      renderPage(item.dataset.page);
+      $("sidebar")?.classList.remove("open");
+      return;
+    }
+    if (event.target.closest("#newChat, #profileButton, '.nav-item[href]")) {
+      $("sidebar")?.classList.remove("open");
+    }
+  }, true);
 }
 
 /* =========================================
