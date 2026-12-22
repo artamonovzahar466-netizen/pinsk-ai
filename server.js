@@ -29,58 +29,8 @@ const app = express();
 
 const PORT = process.env.PORT || 3000;
 
-// Pinsk Live — temporary rooms and real-time event streams (no external API).
-const liveRooms = new Map();
+// Pinsk Live uses PostgreSQL as shared state across all Render instances.
 
-function liveEmit(member, event, payload) {
-  if (member?.res && !member.res.writableEnded) {
-    member.res.write("event: " + event + "\ndata: " + JSON.stringify(payload) + "\n\n");
-  }
-}
-
-async function liveDeleteEmptyRoom(roomId, expectedRoom = liveRooms.get(roomId)) {
-  if (!expectedRoom || expectedRoom.members.size !== 0) return false;
-  if (liveRooms.get(roomId) !== expectedRoom) return false;
-  if (expectedRoom.emptyTimer) clearTimeout(expectedRoom.emptyTimer);
-
-  liveRooms.delete(roomId);
-  try {
-    await pool.query("DELETE FROM live_rooms WHERE room_id = $1", [roomId]);
-    console.log("Pinsk Live: пустая комната удалена:", roomId);
-  } catch (error) {
-    console.error("Pinsk Live empty room cleanup:", error.message);
-  }
-  return true;
-}
-
-function liveRemoveMember(roomId, clientId) {
-  const room = liveRooms.get(roomId);
-  if (!room) return;
-  const member = room.members.get(clientId);
-  if (!member) return;
-  if (member.heartbeat) clearInterval(member.heartbeat);
-  room.members.delete(clientId);
-  liveBroadcast(roomId, "peer-left", { id: clientId });
-
-  // A short grace period lets the same participant reconnect after a page refresh.
-  if (room.members.size === 0) {
-    room.emptySince = Date.now();
-    if (room.emptyTimer) clearTimeout(room.emptyTimer);
-    room.emptyTimer = setTimeout(() => {
-      if (liveRooms.get(roomId) === room && room.members.size === 0) {
-        void liveDeleteEmptyRoom(roomId, room);
-      }
-    }, 30000);
-  }
-}
-
-function liveBroadcast(roomId, event, payload, exceptId = null) {
-  const room = liveRooms.get(roomId);
-  if (!room) return;
-  for (const member of room.members.values()) {
-    if (member.id !== exceptId) liveEmit(member, event, payload);
-  }
-}
 
 // ==========================================
 // FRONTEND — serve only the public application files
@@ -475,6 +425,39 @@ async function initializeDatabase() {
 
     CREATE INDEX IF NOT EXISTS idx_live_rooms_created
       ON live_rooms(created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS live_members (
+      client_id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES live_rooms(room_id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL,
+      display_name TEXT NOT NULL,
+      last_seen BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_live_members_room_seen
+      ON live_members(room_id, last_seen DESC);
+
+    CREATE TABLE IF NOT EXISTS live_events (
+      id BIGSERIAL PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES live_rooms(room_id) ON DELETE CASCADE,
+      event_type TEXT NOT NULL,
+      recipient_id TEXT,
+      payload JSONB NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_live_events_room_id
+      ON live_events(room_id, id);
+
+    CREATE TABLE IF NOT EXISTS live_chat_messages (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES live_rooms(room_id) ON DELETE CASCADE,
+      sender_id TEXT NOT NULL,
+      sender_name TEXT NOT NULL,
+      message TEXT NOT NULL,
+      created_at BIGINT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_live_chat_room_created
+      ON live_chat_messages(room_id, created_at DESC);
+
 
 
     -- Count previously saved Design Studio projects toward the FREE allowance.
@@ -1800,59 +1783,73 @@ app.post("/api/auth/reset-password", async (req, res) => {
 // ==========================================
 
 // ==========================================
-// PINSK LIVE — public and private rooms, chat and WebRTC signaling
+// ==========================================
+// PINSK LIVE — PostgreSQL-backed shared rooms, chat and WebRTC signaling
 // ==========================================
 
 function liveCanAccess(room, credential) {
   if (!room) return false;
-  if (!room.isPrivate) return true;
+  if (!room.is_private && !room.isPrivate) return true;
   const value = String(credential || "");
   return Boolean(value) && (
-    value === room.joinCode ||
-    value === room.inviteToken
+    value === (room.join_code ?? room.joinCode) ||
+    value === (room.invite_token ?? room.inviteToken)
   );
 }
 
-function liveRoomSummary(roomId, room) {
+function liveRoomSummary(row, participants) {
   return {
-    roomId,
-    name: room.name,
-    ownerName: room.ownerName,
-    participants: room.members.size,
+    roomId: row.room_id,
+    name: row.room_name,
+    ownerName: row.owner_name,
+    participants,
     maxParticipants: 8,
-    isPrivate: Boolean(room.isPrivate),
-    createdAt: room.createdAt
+    isPrivate: Boolean(row.is_private),
+    createdAt: Number(row.created_at)
   };
+}
+
+async function liveCleanupStaleMembers(roomId = null) {
+  const now = Date.now();
+  if (roomId) {
+    await pool.query("DELETE FROM live_members WHERE room_id = $1 AND last_seen < $2", [roomId, now - 45000]);
+  } else {
+    await pool.query("DELETE FROM live_members WHERE last_seen < $1", [now - 45000]);
+  }
+}
+
+async function liveInsertEvent(roomId, eventType, payload, recipientId = null) {
+  const result = await pool.query(
+    "INSERT INTO live_events (room_id, event_type, recipient_id, payload, created_at) VALUES ($1,$2,$3,$4::jsonb,$5) RETURNING id",
+    [roomId, eventType, recipientId, JSON.stringify(payload || {}), Date.now()]
+  );
+  return Number(result.rows[0].id);
 }
 
 app.get("/api/live/rooms", auth, async (req, res) => {
   try {
-    const result = await pool.query(
-      `SELECT room_id, owner_id, owner_name, room_name, is_private,
-              join_code, invite_token, created_at
-       FROM live_rooms
-       ORDER BY created_at DESC`
+    await liveCleanupStaleMembers();
+    // A room remains available briefly after creation so its creator can connect.
+    await pool.query(
+      `DELETE FROM live_rooms r
+       WHERE r.created_at < $1
+         AND NOT EXISTS (SELECT 1 FROM live_members m WHERE m.room_id = r.room_id)`,
+      [Date.now() - 60000]
     );
-    const open = [];
-    const closed = [];
+    const result = await pool.query(
+      `SELECT r.room_id, r.owner_name, r.room_name, r.is_private, r.created_at,
+              COUNT(m.client_id)::int AS participants
+       FROM live_rooms r
+       LEFT JOIN live_members m ON m.room_id = r.room_id AND m.last_seen >= $1
+       GROUP BY r.room_id
+       ORDER BY r.created_at DESC`,
+      [Date.now() - 45000]
+    );
+    const open = [], closed = [];
     for (const row of result.rows) {
-      const room = liveRooms.get(row.room_id);
-
-      // Never restore an old database record as an empty, joinable room.
-      // A short startup grace period protects a room while its creator opens SSE.
-      if (!room) {
-        await pool.query("DELETE FROM live_rooms WHERE room_id = $1", [row.room_id]);
-        continue;
-      }
-      if (room.members.size === 0) {
-        const emptySince = Number(room.emptySince || room.createdAt || row.created_at);
-        if (Date.now() - emptySince < 30000) continue;
-        await liveDeleteEmptyRoom(row.room_id, room);
-        continue;
-      }
-
-      const summary = liveRoomSummary(row.room_id, room);
-      (room.isPrivate ? closed : open).push(summary);
+      const count = Number(row.participants || 0);
+      if (!count) continue;
+      (row.is_private ? closed : open).push(liveRoomSummary(row, count));
     }
     return res.json({ open, closed, isAdmin: req.user.role === "OWNER" && String(req.user.email || "").toLowerCase() === OWNER_EMAIL });
   } catch (error) {
@@ -1864,23 +1861,14 @@ app.get("/api/live/rooms", auth, async (req, res) => {
 app.post("/api/live/:roomId/delete", auth, requireOwner, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
   try {
-    const room = liveRooms.get(roomId);
-    if (room) {
-      for (const member of room.members.values()) {
-        if (member.heartbeat) clearInterval(member.heartbeat);
-        liveEmit(member, "room-deleted", { roomId });
-        if (member.res && !member.res.writableEnded) member.res.end();
-      }
-      room.members.clear();
-      liveRooms.delete(roomId);
-    }
-    const result = await pool.query(
-      "DELETE FROM live_rooms WHERE room_id = $1 RETURNING room_id",
-      [roomId]
-    );
-    if (!result.rowCount) {
-      return res.status(404).json({ error: "Комната уже удалена или не найдена." });
-    }
+    const exists = await pool.query("SELECT room_id FROM live_rooms WHERE room_id = $1", [roomId]);
+    if (!exists.rowCount) return res.status(404).json({ error: "Комната уже удалена или не найдена." });
+    await liveInsertEvent(roomId, "room-deleted", { roomId });
+    // Keep the row for a few seconds so every Render instance can deliver the event.
+    setTimeout(() => {
+      pool.query("DELETE FROM live_rooms WHERE room_id = $1", [roomId])
+        .catch(error => console.error("Pinsk Live admin cleanup:", error.message));
+    }, 5000);
     return res.json({ success: true, roomId });
   } catch (error) {
     console.error("Pinsk Live admin room delete:", error.message);
@@ -1899,39 +1887,25 @@ app.post("/api/live/rooms", auth, async (req, res) => {
       isPrivate,
       joinCode: isPrivate ? String(req.body.joinCode || "").trim() : null,
       inviteToken: isPrivate ? crypto.randomBytes(24).toString("hex") : null,
-      members: new Map(),
-      messages: [],
-      createdAt: Date.now(),
-      emptySince: null,
-      emptyTimer: null
+      createdAt: Date.now()
     };
     if (isPrivate && !/^[A-Za-z0-9_-]{4,32}$/.test(room.joinCode || "")) {
       return res.status(400).json({ error: "Придумай код длиной от 4 до 32 символов: латинские буквы, цифры, дефис или подчёркивание." });
     }
     if (isPrivate) {
       const duplicate = await pool.query(
-        `SELECT 1 FROM live_rooms WHERE is_private = TRUE AND join_code = $1 LIMIT 1`,
+        "SELECT 1 FROM live_rooms WHERE is_private = TRUE AND join_code = $1 LIMIT 1",
         [room.joinCode]
       );
-      if (duplicate.rows.length) {
-        return res.status(409).json({ error: "Такой код уже занят. Придумай другой." });
-      }
+      if (duplicate.rows.length) return res.status(409).json({ error: "Такой код уже занят. Придумай другой." });
     }
     await pool.query(
       `INSERT INTO live_rooms
         (room_id, owner_id, owner_name, room_name, is_private, join_code, invite_token, created_at)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      [roomId, room.ownerId, room.ownerName, room.name, room.isPrivate,
-       room.joinCode, room.inviteToken, room.createdAt]
+      [roomId, room.ownerId, room.ownerName, room.name, isPrivate, room.joinCode, room.inviteToken, room.createdAt]
     );
-    liveRooms.set(roomId, room);
-    return res.json({
-      success: true,
-      roomId,
-      isPrivate,
-      joinCode: room.joinCode,
-      inviteToken: room.inviteToken
-    });
+    return res.json({ success: true, roomId, isPrivate, joinCode: room.joinCode, inviteToken: room.inviteToken });
   } catch (error) {
     console.error("Pinsk Live create room:", error.message);
     return res.status(500).json({ error: "Не удалось создать комнату." });
@@ -1945,73 +1919,97 @@ app.post("/api/live/join-by-code", auth, async (req, res) => {
       return res.status(400).json({ error: "Код должен содержать от 4 до 32 символов: латинские буквы, цифры, дефис или подчёркивание." });
     }
     const result = await pool.query(
-      `SELECT room_id, owner_id, owner_name, room_name, is_private,
-              join_code, invite_token, created_at
-       FROM live_rooms WHERE is_private = TRUE AND join_code = $1 LIMIT 1`,
-      [code]
+      `SELECT r.room_id FROM live_rooms r
+       WHERE r.is_private = TRUE AND r.join_code = $1
+         AND r.created_at > $2
+       LIMIT 1`,
+      [code, Date.now() - 86400000]
     );
-    const row = result.rows[0];
-    if (!row) return res.status(404).json({ error: "Закрытая комната с таким кодом не найдена." });
-    const room = liveRooms.get(row.room_id);
-    const emptySince = room ? Number(room.emptySince || room.createdAt || row.created_at) : 0;
-    if (!room || (room.members.size === 0 && Date.now() - emptySince >= 30000)) {
-      if (room) {
-        if (room.emptyTimer) clearTimeout(room.emptyTimer);
-        liveRooms.delete(row.room_id);
-      }
-      await pool.query("DELETE FROM live_rooms WHERE room_id = $1", [row.room_id]);
-      return res.status(404).json({ error: "Комната уже закрыта: в ней не осталось участников." });
-    }
-    return res.json({ success: true, roomId: row.room_id, access: code });
+    if (!result.rowCount) return res.status(404).json({ error: "Закрытая комната с таким кодом не найдена." });
+    await liveCleanupStaleMembers(result.rows[0].room_id);
+    const active = await pool.query(
+      "SELECT COUNT(*)::int AS n FROM live_members WHERE room_id = $1",
+      [result.rows[0].room_id]
+    );
+    if (!Number(active.rows[0].n)) return res.status(404).json({ error: "Комната уже закрыта: в ней не осталось участников." });
+    return res.json({ success: true, roomId: result.rows[0].room_id, access: code });
   } catch (error) {
     console.error("Pinsk Live join by code:", error.message);
     return res.status(500).json({ error: "Не удалось найти комнату." });
   }
 });
 
-app.get("/api/live/:roomId/check", auth, (req, res) => {
+app.get("/api/live/:roomId/check", auth, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
-  const room = liveRooms.get(roomId);
-  if (!room) return res.status(404).json({ error: "Комната не найдена или уже закрыта. Попроси владельца отправить новую ссылку." });
-  if (!liveCanAccess(room, req.query.access)) {
-    return res.status(403).json({ error: "Ссылка-приглашение недействительна. Попроси владельца отправить новую ссылку." });
+  try {
+    const result = await pool.query("SELECT * FROM live_rooms WHERE room_id = $1", [roomId]);
+    const room = result.rows[0];
+    if (!room) return res.status(404).json({ error: "Комната не найдена или уже закрыта. Попроси владельца отправить новую ссылку." });
+    if (!liveCanAccess(room, req.query.access)) return res.status(403).json({ error: "Ссылка-приглашение недействительна. Попроси владельца отправить новую ссылку." });
+    await liveCleanupStaleMembers(roomId);
+    const count = await pool.query("SELECT COUNT(*)::int AS n FROM live_members WHERE room_id = $1", [roomId]);
+    if (Number(count.rows[0].n) >= 8) return res.status(409).json({ error: "В комнате уже 8 участников." });
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Pinsk Live room check:", error.message);
+    return res.status(500).json({ error: "Не удалось проверить комнату." });
   }
-  if (room.members.size >= 8) {
-    return res.status(409).json({ error: "В комнате уже 8 участников." });
-  }
-  return res.json({ success: true });
 });
 
 app.get("/api/live/:roomId/events", auth, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
-  const room = liveRooms.get(roomId);
-  if (!room) {
-    // Rooms are temporary and exist only while their participants are connected.
-    await pool.query("DELETE FROM live_rooms WHERE room_id = $1", [roomId]).catch(error => {
-      console.error("Pinsk Live stale room cleanup:", error.message);
-    });
-    return res.status(404).json({ error: "Комната не найдена или уже закрыта." });
-  }
-  if (room.members.size === 0) {
-    const emptySince = Number(room.emptySince || room.createdAt || 0);
-    if (Date.now() - emptySince >= 30000) {
-      await liveDeleteEmptyRoom(roomId, room);
-      return res.status(404).json({ error: "Комната уже закрыта: в ней не осталось участников." });
-    }
-  }
-  if (!liveCanAccess(room, req.query.access)) {
-    return res.status(403).json({ error: "Для входа в эту закрытую комнату нужен код или приглашение." });
-  }
-  if (room.members.size >= 8) return res.status(409).json({ error: "В комнате уже 8 участников." });
-
   const clientId = crypto.randomUUID();
-  const member = {
-    id: clientId,
-    userId: req.user.id,
-    name: String(req.user.name || "Участник").slice(0, 50),
-    res,
-    heartbeat: null
-  };
+  const now = Date.now();
+  const db = await pool.connect();
+  let room;
+  let peers;
+  let messages;
+  let firstEventId = 0;
+  try {
+    await db.query("BEGIN");
+    const roomResult = await db.query("SELECT * FROM live_rooms WHERE room_id = $1 FOR UPDATE", [roomId]);
+    room = roomResult.rows[0];
+    if (!room) {
+      await db.query("ROLLBACK");
+      return res.status(404).json({ error: "Комната не найдена или уже закрыта." });
+    }
+    if (!liveCanAccess(room, req.query.access)) {
+      await db.query("ROLLBACK");
+      return res.status(403).json({ error: "Для входа в эту закрытую комнату нужен код или приглашение." });
+    }
+    await db.query("DELETE FROM live_members WHERE room_id = $1 AND last_seen < $2", [roomId, now - 45000]);
+    const count = await db.query("SELECT COUNT(*)::int AS n FROM live_members WHERE room_id = $1", [roomId]);
+    if (Number(count.rows[0].n) >= 8) {
+      await db.query("ROLLBACK");
+      return res.status(409).json({ error: "В комнате уже 8 участников." });
+    }
+    const peerResult = await db.query(
+      "SELECT client_id AS id, display_name AS name FROM live_members WHERE room_id = $1 ORDER BY last_seen",
+      [roomId]
+    );
+    peers = peerResult.rows;
+    const messageResult = await db.query(
+      "SELECT id, sender_id AS \"senderId\", sender_name AS name, message, created_at AS at FROM live_chat_messages WHERE room_id = $1 ORDER BY created_at DESC LIMIT 100",
+      [roomId]
+    );
+    messages = messageResult.rows.reverse().map(m => ({...m, at: Number(m.at)}));
+    await db.query(
+      "INSERT INTO live_members (client_id, room_id, user_id, display_name, last_seen) VALUES ($1,$2,$3,$4,$5)",
+      [clientId, roomId, req.user.id, String(req.user.name || "Участник").slice(0, 50), now]
+    );
+    const eventResult = await db.query(
+      "INSERT INTO live_events (room_id, event_type, recipient_id, payload, created_at) VALUES ($1,'peer-joined',NULL,$2::jsonb,$3) RETURNING id",
+      [roomId, JSON.stringify({ id: clientId, name: String(req.user.name || "Участник").slice(0, 50), excludeId: clientId }), now]
+    );
+    firstEventId = Number(eventResult.rows[0].id);
+    await db.query("COMMIT");
+  } catch (error) {
+    await db.query("ROLLBACK").catch(() => {});
+    console.error("Pinsk Live join:", error.message);
+    return res.status(500).json({ error: "Не удалось войти в комнату." });
+  } finally {
+    db.release();
+  }
 
   res.status(200);
   res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
@@ -2019,73 +2017,124 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
   res.setHeader("Connection", "keep-alive");
   res.setHeader("X-Accel-Buffering", "no");
   if (typeof res.flushHeaders === "function") res.flushHeaders();
-
-  if (room.emptyTimer) clearTimeout(room.emptyTimer);
-  room.emptyTimer = null;
-  room.emptySince = null;
-  const peers = Array.from(room.members.values()).map(peer => ({ id: peer.id, name: peer.name }));
-  room.members.set(clientId, member);
-  liveEmit(member, "joined", {
-    self: { id: clientId, name: member.name },
+  const send = (event, payload, id) => {
+    if (!res.writableEnded) res.write((id ? "id: " + id + "\\n" : "") + "event: " + event + "\\ndata: " + JSON.stringify(payload) + "\\n\\n");
+  };
+  send("joined", {
+    self: { id: clientId, name: String(req.user.name || "Участник").slice(0, 50) },
     peers,
-    messages: Array.isArray(room.messages) ? room.messages.slice(-100) : []
-  });
-  liveBroadcast(roomId, "peer-joined", { id: clientId, name: member.name }, clientId);
+    messages
+  }, firstEventId);
 
-  member.heartbeat = setInterval(() => {
-    if (!res.writableEnded) res.write(": ping\\n\\n");
-  }, 20000);
+  let lastId = firstEventId;
+  let polling = false;
+  const heartbeat = setInterval(async () => {
+    if (res.writableEnded || polling) return;
+    polling = true;
+    try {
+      await pool.query("UPDATE live_members SET last_seen = $1 WHERE client_id = $2", [Date.now(), clientId]);
+      const eventsResult = await pool.query(
+        `SELECT id, event_type, recipient_id, payload
+         FROM live_events
+         WHERE room_id = $1 AND id > $2
+           AND (recipient_id = $3 OR (recipient_id IS NULL AND COALESCE(payload->>'excludeId','') <> $3))
+         ORDER BY id ASC LIMIT 200`,
+        [roomId, lastId, clientId]
+      );
+      for (const item of eventsResult.rows) {
+        lastId = Number(item.id);
+        send(item.event_type, item.payload, lastId);
+        if (item.event_type === "room-deleted") {
+          clearInterval(heartbeat);
+          res.end();
+          break;
+        }
+      }
+      if (!res.writableEnded) res.write(": ping\\n\\n");
+    } catch (error) {
+      console.error("Pinsk Live event polling:", error.message);
+    } finally {
+      polling = false;
+    }
+  }, 700);
 
-  res.on("close", () => liveRemoveMember(roomId, clientId));
+  res.on("close", () => clearInterval(heartbeat));
 });
 
-app.post("/api/live/:roomId/chat", auth, (req, res) => {
+app.post("/api/live/:roomId/chat", auth, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
-  const room = liveRooms.get(roomId);
   const clientId = String(req.body.clientId || "");
-  const member = room?.members.get(clientId);
   const message = String(req.body.message || "").trim().slice(0, 1200);
-  if (!member || member.userId !== req.user.id) return res.status(403).json({ error: "Нет доступа к комнате." });
   if (!message) return res.status(400).json({ error: "Напиши сообщение." });
-  const item = { id: crypto.randomUUID(), senderId: clientId, name: member.name, message, at: Date.now() };
-  room.messages = Array.isArray(room.messages) ? room.messages : [];
-  room.messages.push(item);
-  if (room.messages.length > 100) room.messages.splice(0, room.messages.length - 100);
-  liveBroadcast(roomId, "chat", item);
-  return res.json({ success: true, item });
+  try {
+    const member = await pool.query(
+      "SELECT user_id, display_name FROM live_members WHERE client_id = $1 AND room_id = $2 AND last_seen >= $3",
+      [clientId, roomId, Date.now() - 45000]
+    );
+    if (!member.rowCount || member.rows[0].user_id !== req.user.id) return res.status(403).json({ error: "Нет доступа к комнате." });
+    const item = { id: crypto.randomUUID(), senderId: clientId, name: member.rows[0].display_name, message, at: Date.now() };
+    await pool.query(
+      "INSERT INTO live_chat_messages (id, room_id, sender_id, sender_name, message, created_at) VALUES ($1,$2,$3,$4,$5,$6)",
+      [item.id, roomId, clientId, item.name, message, item.at]
+    );
+    await pool.query(
+      "DELETE FROM live_chat_messages WHERE room_id = $1 AND id NOT IN (SELECT id FROM live_chat_messages WHERE room_id = $1 ORDER BY created_at DESC LIMIT 100)",
+      [roomId]
+    );
+    await liveInsertEvent(roomId, "chat", item);
+    return res.json({ success: true, item });
+  } catch (error) {
+    console.error("Pinsk Live chat:", error.message);
+    return res.status(500).json({ error: "Не удалось отправить сообщение." });
+  }
 });
 
-app.post("/api/live/:roomId/signal", auth, (req, res) => {
+app.post("/api/live/:roomId/signal", auth, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
-  const room = liveRooms.get(roomId);
   const clientId = String(req.body.clientId || "");
   const targetId = String(req.body.targetId || "");
-  const member = room?.members.get(clientId);
-  const target = room?.members.get(targetId);
-  if (!member || member.userId !== req.user.id || !target) {
-    return res.status(403).json({ error: "Участник больше не в комнате." });
-  }
   let size = 0;
   try { size = JSON.stringify(req.body.signal || {}).length; } catch {}
   if (!req.body.signal || size > 65000) return res.status(400).json({ error: "Сигнал слишком большой." });
-  liveEmit(target, "signal", { from: clientId, signal: req.body.signal });
-  return res.json({ success: true });
+  try {
+    const result = await pool.query(
+      `SELECT s.user_id, t.client_id
+       FROM live_members s
+       JOIN live_members t ON t.room_id = s.room_id
+       WHERE s.client_id = $1 AND t.client_id = $2 AND s.room_id = $3
+         AND s.last_seen >= $4 AND t.last_seen >= $4`,
+      [clientId, targetId, roomId, Date.now() - 45000]
+    );
+    if (!result.rowCount || result.rows[0].user_id !== req.user.id) return res.status(403).json({ error: "Участник больше не в комнате." });
+    await liveInsertEvent(roomId, "signal", { from: clientId, signal: req.body.signal }, targetId);
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Pinsk Live signal:", error.message);
+    return res.status(500).json({ error: "Не удалось передать сигнал участнику." });
+  }
 });
 
-app.post("/api/live/:roomId/leave", auth, (req, res) => {
+app.post("/api/live/:roomId/leave", auth, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
-  const room = liveRooms.get(roomId);
   const clientId = String(req.body.clientId || "");
-  const member = room?.members.get(clientId);
-  if (member && member.userId === req.user.id) {
-    liveRemoveMember(roomId, clientId);
-    if (member.res && !member.res.writableEnded) member.res.end();
-    if (room && room.members.size === 0) {
-      if (room.emptyTimer) clearTimeout(room.emptyTimer);
-      void liveDeleteEmptyRoom(roomId, room);
+  try {
+    const result = await pool.query(
+      "DELETE FROM live_members WHERE client_id = $1 AND room_id = $2 AND user_id = $3 RETURNING client_id",
+      [clientId, roomId, req.user.id]
+    );
+    if (result.rowCount) {
+      const count = await pool.query("SELECT COUNT(*)::int AS n FROM live_members WHERE room_id = $1", [roomId]);
+      if (Number(count.rows[0].n)) {
+        await liveInsertEvent(roomId, "peer-left", { id: clientId });
+      } else {
+        await pool.query("DELETE FROM live_rooms WHERE room_id = $1", [roomId]);
+      }
     }
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Pinsk Live leave:", error.message);
+    return res.status(500).json({ error: "Не удалось выйти из комнаты." });
   }
-  return res.json({ success: true });
 });
 
 app.post("/api/auth/update-name", auth, async (req, res) => {
