@@ -4951,7 +4951,7 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
 // ==========================================
 function websiteCreateCooldownSeconds(user) {
   const role = String(user?.role || "FREE").toUpperCase();
-  return role === "FREE" ? 300 : 180;
+  return ["PRO", "PRO_ANNUAL", "OWNER"].includes(role) ? 180 : 300;
 }
 
 app.get("/api/design/create-cooldown", auth, async (req, res) => {
