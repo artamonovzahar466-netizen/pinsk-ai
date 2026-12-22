@@ -1897,14 +1897,15 @@ app.post("/api/live/rooms", auth, async (req, res) => {
       ownerName: String(req.user.name || "Участник").slice(0, 50),
       name: String(req.body.name || "").trim().slice(0, 60) || (isPrivate ? "Закрытая комната" : "Открытая комната"),
       isPrivate,
-      joinCode: isPrivate ? String(req.body.joinCode || "").trim().toUpperCase() : null,
+      joinCode: isPrivate ? String(req.body.joinCode || "").trim() : null,
       inviteToken: isPrivate ? crypto.randomBytes(24).toString("hex") : null,
       members: new Map(),
+      messages: [],
       createdAt: Date.now(),
       emptySince: null,
       emptyTimer: null
     };
-    if (isPrivate && !/^[A-Z0-9_-]{4,32}$/.test(room.joinCode || "")) {
+    if (isPrivate && !/^[A-Za-z0-9_-]{4,32}$/.test(room.joinCode || "")) {
       return res.status(400).json({ error: "Придумай код длиной от 4 до 32 символов: латинские буквы, цифры, дефис или подчёркивание." });
     }
     if (isPrivate) {
@@ -1939,8 +1940,8 @@ app.post("/api/live/rooms", auth, async (req, res) => {
 
 app.post("/api/live/join-by-code", auth, async (req, res) => {
   try {
-    const code = String(req.body.code || "").trim().toUpperCase();
-    if (!/^[A-Z0-9_-]{4,32}$/.test(code)) {
+    const code = String(req.body.code || "").trim();
+    if (!/^[A-Za-z0-9_-]{4,32}$/.test(code)) {
       return res.status(400).json({ error: "Код должен содержать от 4 до 32 символов: латинские буквы, цифры, дефис или подчёркивание." });
     }
     const result = await pool.query(
@@ -2011,7 +2012,11 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
   room.emptySince = null;
   const peers = Array.from(room.members.values()).map(peer => ({ id: peer.id, name: peer.name }));
   room.members.set(clientId, member);
-  liveEmit(member, "joined", { self: { id: clientId, name: member.name }, peers });
+  liveEmit(member, "joined", {
+    self: { id: clientId, name: member.name },
+    peers,
+    messages: Array.isArray(room.messages) ? room.messages.slice(-100) : []
+  });
   liveBroadcast(roomId, "peer-joined", { id: clientId, name: member.name }, clientId);
 
   member.heartbeat = setInterval(() => {
@@ -2029,9 +2034,12 @@ app.post("/api/live/:roomId/chat", auth, (req, res) => {
   const message = String(req.body.message || "").trim().slice(0, 1200);
   if (!member || member.userId !== req.user.id) return res.status(403).json({ error: "Нет доступа к комнате." });
   if (!message) return res.status(400).json({ error: "Напиши сообщение." });
-  const item = { id: crypto.randomUUID(), name: member.name, message, at: Date.now() };
+  const item = { id: crypto.randomUUID(), senderId: clientId, name: member.name, message, at: Date.now() };
+  room.messages = Array.isArray(room.messages) ? room.messages : [];
+  room.messages.push(item);
+  if (room.messages.length > 100) room.messages.splice(0, room.messages.length - 100);
   liveBroadcast(roomId, "chat", item);
-  return res.json({ success: true });
+  return res.json({ success: true, item });
 });
 
 app.post("/api/live/:roomId/signal", auth, (req, res) => {
