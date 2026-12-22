@@ -1969,6 +1969,19 @@ app.post("/api/live/join-by-code", auth, async (req, res) => {
   }
 });
 
+app.get("/api/live/:roomId/check", auth, (req, res) => {
+  const roomId = String(req.params.roomId || "").toLowerCase();
+  const room = liveRooms.get(roomId);
+  if (!room) return res.status(404).json({ error: "Комната не найдена или уже закрыта. Попроси владельца отправить новую ссылку." });
+  if (!liveCanAccess(room, req.query.access)) {
+    return res.status(403).json({ error: "Ссылка-приглашение недействительна. Попроси владельца отправить новую ссылку." });
+  }
+  if (room.members.size >= 8) {
+    return res.status(409).json({ error: "В комнате уже 8 участников." });
+  }
+  return res.json({ success: true });
+});
+
 app.get("/api/live/:roomId/events", auth, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
   const room = liveRooms.get(roomId);
