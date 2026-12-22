@@ -32,7 +32,6 @@
         <button class="nav-item" data-page="plugins" type="button">⌘ <span>Плагины</span></button>
         <button class="nav-item" data-page="analysis" type="button">▥ <span>Анализ данных</span></button>
         <button class="nav-item" data-page="studio" type="button">✦ <span>Студия дизайна</span></button>
-        <a class="nav-item" href="/focus.html" style="text-decoration:none">◷ <span>Pinsk Focus</span></a>
         <a class="nav-item" href="/live.html" style="text-decoration:none">◉ <span>Pinsk Live</span></a>
       </nav>
 
@@ -174,18 +173,17 @@
 </style>
 <div id="pinskPersistentTools" aria-hidden="true" inert>
 <div class="persistent-bar"><strong id="pinskPersistentTitle">Pinsk</strong><span>Работа продолжится, пока ты пользуешься приложением.</span><button type="button" id="pinskPersistentHide">Свернуть</button></div>
-<iframe id="pinskFocusFrame" title="Pinsk Focus" allow="microphone; camera; display-capture" data-src="/focus.html"></iframe>
 <iframe id="pinskLiveFrame" title="Pinsk Live" allow="microphone; camera; display-capture" data-src="/live.html"></iframe>
 </div>
 <script>
 (()=>{
  const shell=document.getElementById("pinskPersistentTools");
- const frames={focus:document.getElementById("pinskFocusFrame"),live:document.getElementById("pinskLiveFrame")};
+ const frames={live:document.getElementById("pinskLiveFrame")};
  const title=document.getElementById("pinskPersistentTitle");
  function openTool(name){
   const frame=frames[name];if(!frame)return;
   Object.entries(frames).forEach(([key,item])=>{item.classList.toggle("active",key===name);if(key===name&&!item.dataset.loaded){item.src=item.dataset.src;item.dataset.loaded="1"}});
-  title.textContent=name==="focus"?"Pinsk Focus":"Pinsk Live";
+  title.textContent="Pinsk Live";
   shell.inert=false;
   shell.classList.add("open");shell.setAttribute("aria-hidden","false");
  }
@@ -195,8 +193,8 @@
   shell.setAttribute("aria-hidden","true");
  }
  document.addEventListener("click",event=>{
-  const link=event.target.closest('a[href="/focus.html"],a[href="/live.html"]');
-  if(!link)return;event.preventDefault();openTool(link.getAttribute("href")==="/focus.html"?"focus":"live")
+  const link=event.target.closest('a[href="/live.html"]');
+  if(!link)return;event.preventDefault();openTool("live")
  },true);
  document.getElementById("pinskPersistentHide").addEventListener("click",hideTool);
  window.addEventListener("message",event=>{
