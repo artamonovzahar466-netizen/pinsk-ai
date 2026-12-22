@@ -1802,7 +1802,7 @@ app.post("/api/live/rooms", auth, async (req, res) => {
       ownerName: String(req.user.name || "Участник").slice(0, 50),
       name: String(req.body.name || "").trim().slice(0, 60) || (isPrivate ? "Закрытая комната" : "Открытая комната"),
       isPrivate,
-      joinCode: isPrivate ? crypto.randomBytes(4).toString("hex").toUpperCase() : null,
+      joinCode: isPrivate ? crypto.randomBytes(6).toString("hex").toUpperCase() : null,
       inviteToken: isPrivate ? crypto.randomBytes(24).toString("hex") : null,
       members: new Map(),
       createdAt: Date.now()
@@ -1823,8 +1823,8 @@ app.post("/api/live/rooms", auth, async (req, res) => {
 
 app.post("/api/live/join-by-code", auth, (req, res) => {
   const code = String(req.body.code || "").trim().toUpperCase();
-  if (!/^[A-F0-9]{8}$/.test(code)) {
-    return res.status(400).json({ error: "Введи восьмизначный код закрытой комнаты." });
+  if (!/^[A-F0-9]{12}$/.test(code)) {
+    return res.status(400).json({ error: "Введи двенадцатизначный код закрытой комнаты." });
   }
   for (const [roomId, room] of liveRooms.entries()) {
     if (room.isPrivate && room.joinCode === code) {
