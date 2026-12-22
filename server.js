@@ -1811,10 +1811,14 @@ function liveRoomSummary(row, participants) {
 
 async function liveCleanupStaleMembers(roomId = null) {
   const now = Date.now();
-  if (roomId) {
-    await pool.query("DELETE FROM live_members WHERE room_id = $1 AND last_seen < $2", [roomId, now - 45000]);
-  } else {
-    await pool.query("DELETE FROM live_members WHERE last_seen < $1", [now - 45000]);
+  const result = roomId
+    ? await pool.query("DELETE FROM live_members WHERE room_id = $1 AND last_seen < $2 RETURNING room_id, client_id", [roomId, now - 45000])
+    : await pool.query("DELETE FROM live_members WHERE last_seen < $1 RETURNING room_id, client_id", [now - 45000]);
+  for (const member of result.rows) {
+    const stillOpen = await pool.query("SELECT 1 FROM live_rooms WHERE room_id = $1", [member.room_id]);
+    if (stillOpen.rowCount) {
+      await liveInsertEvent(member.room_id, "peer-left", { id: member.client_id });
+    }
   }
 }
 
@@ -1977,7 +1981,16 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
       await db.query("ROLLBACK");
       return res.status(403).json({ error: "Для входа в эту закрытую комнату нужен код или приглашение." });
     }
-    await db.query("DELETE FROM live_members WHERE room_id = $1 AND last_seen < $2", [roomId, now - 45000]);
+    const staleMembers = await db.query(
+      "DELETE FROM live_members WHERE room_id = $1 AND last_seen < $2 RETURNING client_id",
+      [roomId, now - 45000]
+    );
+    for (const stale of staleMembers.rows) {
+      await db.query(
+        "INSERT INTO live_events (room_id, event_type, recipient_id, payload, created_at) VALUES ($1,'peer-left',NULL,$2::jsonb,$3)",
+        [roomId, JSON.stringify({ id: stale.client_id }), now]
+      );
+    }
     const count = await db.query("SELECT COUNT(*)::int AS n FROM live_members WHERE room_id = $1", [roomId]);
     if (Number(count.rows[0].n) >= 8) {
       await db.query("ROLLBACK");
