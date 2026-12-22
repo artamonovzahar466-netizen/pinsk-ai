@@ -433,6 +433,8 @@ async function initializeDatabase() {
       display_name TEXT NOT NULL,
       last_seen BIGINT NOT NULL
     );
+    ALTER TABLE live_members
+      ADD COLUMN IF NOT EXISTS mic_enabled BOOLEAN NOT NULL DEFAULT FALSE;
     CREATE INDEX IF NOT EXISTS idx_live_members_room_seen
       ON live_members(room_id, last_seen DESC);
 
@@ -1997,7 +1999,7 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
       return res.status(409).json({ error: "В комнате уже 8 участников." });
     }
     const peerResult = await db.query(
-      "SELECT client_id AS id, display_name AS name FROM live_members WHERE room_id = $1 ORDER BY last_seen",
+      "SELECT client_id AS id, display_name AS name, mic_enabled AS \"micEnabled\" FROM live_members WHERE room_id = $1 ORDER BY last_seen",
       [roomId]
     );
     peers = peerResult.rows;
@@ -2012,7 +2014,7 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
     );
     const eventResult = await db.query(
       "INSERT INTO live_events (room_id, event_type, recipient_id, payload, created_at) VALUES ($1,'peer-joined',NULL,$2::jsonb,$3) RETURNING id",
-      [roomId, JSON.stringify({ id: clientId, name: String(req.user.name || "Участник").slice(0, 50), excludeId: clientId }), now]
+      [roomId, JSON.stringify({ id: clientId, name: String(req.user.name || "Участник").slice(0, 50), micEnabled: false, excludeId: clientId }), now]
     );
     firstEventId = Number(eventResult.rows[0].id);
     await db.query("COMMIT");
@@ -2104,6 +2106,30 @@ app.post("/api/live/:roomId/chat", auth, async (req, res) => {
   } catch (error) {
     console.error("Pinsk Live chat:", error.message);
     return res.status(500).json({ error: "Не удалось отправить сообщение." });
+  }
+});
+
+app.post("/api/live/:roomId/mic", auth, async (req, res) => {
+  const roomId = String(req.params.roomId || "").toLowerCase();
+  const clientId = String(req.body.clientId || "");
+  const micEnabled = req.body.micEnabled === true;
+  try {
+    const member = await pool.query(
+      "SELECT user_id FROM live_members WHERE client_id = $1 AND room_id = $2 AND last_seen >= $3",
+      [clientId, roomId, Date.now() - 45000]
+    );
+    if (!member.rowCount || member.rows[0].user_id !== req.user.id) {
+      return res.status(403).json({ error: "Участник больше не в комнате." });
+    }
+    await pool.query(
+      "UPDATE live_members SET mic_enabled = $1 WHERE client_id = $2 AND room_id = $3",
+      [micEnabled, clientId, roomId]
+    );
+    await liveInsertEvent(roomId, "mic-status", { id: clientId, micEnabled });
+    return res.json({ success: true });
+  } catch (error) {
+    console.error("Pinsk Live mic status:", error.message);
+    return res.status(500).json({ error: "Не удалось обновить статус микрофона." });
   }
 });
 
