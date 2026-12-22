@@ -2565,22 +2565,6 @@ function renderStudio() {
       <section class="studio-panel" id="studioWebsitePanel" ${studioActiveMode !== "website" ? "" : ""} ${studioActiveMode !== "website" ? "hidden" : ""}>
         <div class="studio-panel-heading"><div><h3>Конструктор сайтов</h3><p>Опиши сайт — Pinsk подготовит HTML, CSS и JavaScript, а ты сможешь изменить код и посмотреть результат.</p></div></div>
         <form id="studioWebsiteForm" class="studio-prompt-form"><label for="studioWebsitePrompt">Какой сайт или интерфейс создать?</label><textarea id="studioWebsitePrompt" maxlength="5000" rows="4" placeholder="Например: современный сайт кофейни с меню, фотографиями, ценами и формой бронирования..."></textarea>
-          <div class="studio-design-options" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:12px 0">
-            <label style="display:flex;flex-direction:column;gap:6px">Стиль оформления
-              <select id="studioDesignStyle">
-                <option value="auto">На усмотрение Pinsk AI</option>
-                ${canUseAnnualDesignFeatures ? `
-                  <option value="minimal">Минимализм</option>
-                  <option value="premium">Премиум</option>
-                  <option value="3d">3D</option>
-                  <option value="glass">Glassmorphism</option>
-                ` : ""}
-              </select>
-            </label>
-            ${canUseAnnualDesignFeatures ? `<label style="display:flex;flex-direction:column;gap:6px">Вариант дизайна
-              <select id="studioDesignVariant"><option value="1">Вариант 1</option><option value="2">Вариант 2</option><option value="3">Вариант 3</option></select>
-            </label>` : ""}
-          </div>
           <div class="studio-form-footer"><span>Адаптивная версия для компьютера, планшета и телефона</span><button class="primary-button" id="studioWebsiteSubmit" type="submit">⌘ Сгенерировать сайт</button></div></form>
         <div id="studioWebsiteStatus" class="studio-status" role="status" aria-live="polite"></div>
         <section id="studioAiRefine" class="studio-ai-refine" ${hasWebsite ? "" : "hidden"} style="margin:16px 0;padding:16px;border:1px solid var(--border-color,rgba(255,255,255,.12));border-radius:14px;background:var(--panel-bg,rgba(255,255,255,.035))">
@@ -2600,7 +2584,7 @@ function renderStudio() {
           <div class="studio-preview-column"><div class="studio-preview-heading"><strong>Предпросмотр</strong><span>Изолированный режим</span></div><iframe id="studioPreview" title="Предпросмотр сайта" sandbox="allow-scripts allow-forms" referrerpolicy="no-referrer"></iframe></div>
         </div>
       </section>
-      <section class="studio-history-panel" id="studioHistoryPanel"><h3>История создания сайтов</h3><p>Здесь сохраняются созданные версии. Можно вернуться к любой из них.</p><div id="studioHistoryList"></div></section>
+      <section class="studio-history-panel" id="studioHistoryPanel"><div class="studio-history-heading" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap"><h3>История создания сайтов</h3><button type="button" class="secondary-button" id="studioClearHistory">Очистить историю</button></div><p>Здесь сохраняются созданные версии. Можно вернуться к любой из них.</p><div id="studioHistoryList"></div></section>
     </div>`;
 
   if ($("studioWebsitePrompt")) $("studioWebsitePrompt").value = saved.websitePrompt || "";
@@ -2682,6 +2666,7 @@ function renderStudio() {
   $("studioDownloadAll")?.addEventListener("click", downloadStudioProject);
   renderStudioHistory();
   renderStudioImageHistory();
+  $("studioClearHistory")?.addEventListener("click", clearStudioHistory);
   saveStudioState();
   loadStudioHistoryFromServer();
   loadStudioRefineCooldown();
@@ -2712,6 +2697,36 @@ async function loadStudioHistoryFromServer() {
     renderStudioHistory();
   } catch (error) {
     console.warn("История сайтов пока доступна из локального сохранения:", error.message);
+  }
+}
+
+async function clearStudioHistory() {
+  if (!studioHistory.length) {
+    toast("История сайтов уже пуста.");
+    return;
+  }
+  if (!window.confirm("Удалить всю историю созданных сайтов? Это действие нельзя отменить.")) return;
+
+  const button = $("studioClearHistory");
+  if (button) {
+    button.disabled = true;
+    button.textContent = "Очищаю...";
+  }
+
+  try {
+    await api("/api/design/history", { method: "DELETE" });
+    studioHistory = [];
+    studioCurrentVersionId = null;
+    saveStudioState();
+    renderStudioHistory();
+    toast("История сайтов очищена.");
+  } catch (error) {
+    toast(error.message || "Не удалось очистить историю сайтов.");
+  } finally {
+    if (button) {
+      button.disabled = false;
+      button.textContent = "Очистить историю";
+    }
   }
 }
 
@@ -2860,8 +2875,7 @@ async function generateStudioWebsite(event) {
       body: JSON.stringify({
         prompt,
         language,
-        designStyle: $("studioDesignStyle")?.value || "auto",
-        designVariant: $("studioDesignVariant")?.value || "1"
+
       })
     });
 
