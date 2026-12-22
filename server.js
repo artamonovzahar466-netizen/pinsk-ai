@@ -41,6 +41,7 @@ function liveEmit(member, event, payload) {
 async function liveDeleteEmptyRoom(roomId, expectedRoom = liveRooms.get(roomId)) {
   if (!expectedRoom || expectedRoom.members.size !== 0) return false;
   if (liveRooms.get(roomId) !== expectedRoom) return false;
+  if (expectedRoom.emptyTimer) clearTimeout(expectedRoom.emptyTimer);
 
   liveRooms.delete(roomId);
   try {
@@ -61,9 +62,15 @@ function liveRemoveMember(roomId, clientId) {
   room.members.delete(clientId);
   liveBroadcast(roomId, "peer-left", { id: clientId });
 
-  // Delete public and private rooms as soon as their last participant leaves.
+  // A short grace period lets the same participant reconnect after a page refresh.
   if (room.members.size === 0) {
-    void liveDeleteEmptyRoom(roomId, room);
+    room.emptySince = Date.now();
+    if (room.emptyTimer) clearTimeout(room.emptyTimer);
+    room.emptyTimer = setTimeout(() => {
+      if (liveRooms.get(roomId) === room && room.members.size === 0) {
+        void liveDeleteEmptyRoom(roomId, room);
+      }
+    }, 30000);
   }
 }
 
@@ -1838,7 +1845,8 @@ app.get("/api/live/rooms", auth, async (req, res) => {
         continue;
       }
       if (room.members.size === 0) {
-        if (Date.now() - Number(room.createdAt || row.created_at) < 30000) continue;
+        const emptySince = Number(room.emptySince || room.createdAt || row.created_at);
+        if (Date.now() - emptySince < 30000) continue;
         await liveDeleteEmptyRoom(row.room_id, room);
         continue;
       }
@@ -1892,7 +1900,9 @@ app.post("/api/live/rooms", auth, async (req, res) => {
       joinCode: isPrivate ? String(req.body.joinCode || "").trim().toUpperCase() : null,
       inviteToken: isPrivate ? crypto.randomBytes(24).toString("hex") : null,
       members: new Map(),
-      createdAt: Date.now()
+      createdAt: Date.now(),
+      emptySince: null,
+      emptyTimer: null
     };
     if (isPrivate && !/^[A-Z0-9_-]{4,32}$/.test(room.joinCode || "")) {
       return res.status(400).json({ error: "Придумай код длиной от 4 до 32 символов: латинские буквы, цифры, дефис или подчёркивание." });
@@ -1964,9 +1974,12 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
     });
     return res.status(404).json({ error: "Комната не найдена или уже закрыта." });
   }
-  if (room.members.size === 0 && Date.now() - Number(room.createdAt || 0) >= 30000) {
-    await liveDeleteEmptyRoom(roomId, room);
-    return res.status(404).json({ error: "Комната уже закрыта: в ней не осталось участников." });
+  if (room.members.size === 0) {
+    const emptySince = Number(room.emptySince || room.createdAt || 0);
+    if (Date.now() - emptySince >= 30000) {
+      await liveDeleteEmptyRoom(roomId, room);
+      return res.status(404).json({ error: "Комната уже закрыта: в ней не осталось участников." });
+    }
   }
   if (!liveCanAccess(room, req.query.access)) {
     return res.status(403).json({ error: "Для входа в эту закрытую комнату нужен код или приглашение." });
@@ -1989,6 +2002,9 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
   res.setHeader("X-Accel-Buffering", "no");
   if (typeof res.flushHeaders === "function") res.flushHeaders();
 
+  if (room.emptyTimer) clearTimeout(room.emptyTimer);
+  room.emptyTimer = null;
+  room.emptySince = null;
   const peers = Array.from(room.members.values()).map(peer => ({ id: peer.id, name: peer.name }));
   room.members.set(clientId, member);
   liveEmit(member, "joined", { self: { id: clientId, name: member.name }, peers });
@@ -2037,8 +2053,8 @@ app.post("/api/live/:roomId/leave", auth, (req, res) => {
   const clientId = String(req.body.clientId || "");
   const member = room?.members.get(clientId);
   if (member && member.userId === req.user.id) {
-    if (member.res && !member.res.writableEnded) member.res.end();
     liveRemoveMember(roomId, clientId);
+    if (member.res && !member.res.writableEnded) member.res.end();
   }
   return res.json({ success: true });
 });
