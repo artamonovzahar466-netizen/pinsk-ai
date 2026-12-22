@@ -2921,8 +2921,8 @@ async function generateStudioWebsite(event) {
       toast("Сайт готов! Он сохранён в истории Студии дизайна.");
     }
   } catch (error) {
-    if (Number(error.retryAfter) > 0) {
-      startStudioCreateCooldown(error.retryAfter);
+    if (Number(error.data?.retryAfter) > 0) {
+      startStudioCreateCooldown(error.data.retryAfter);
     } else {
       await loadStudioCreateCooldown();
     }
