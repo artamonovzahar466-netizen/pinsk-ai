@@ -4631,7 +4631,7 @@ function initEvents() {
       $("sidebar")?.classList.remove("open");
       return;
     }
-    if (event.target.closest("#newChat, #profileButton, '.nav-item[href]")) {
+    if (event.target.closest("#newChat, #profileButton, .nav-item[href]")) {
       $("sidebar")?.classList.remove("open");
     }
   }, true);
