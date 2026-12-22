@@ -46,7 +46,7 @@ function liveRemoveMember(roomId, clientId) {
   if (member.heartbeat) clearInterval(member.heartbeat);
   room.members.delete(clientId);
   liveBroadcast(roomId, "peer-left", { id: clientId });
-  if (room.members.size === 0) liveRooms.delete(roomId);
+  // Keep empty rooms available in the lobby; reconnecting users can rejoin.
 }
 
 function liveBroadcast(roomId, event, payload, exceptId = null) {
@@ -63,10 +63,12 @@ function liveBroadcast(roomId, event, payload, exceptId = null) {
 // server-side code and secrets-related modules.
 // ==========================================
 app.get("/", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.sendFile(path.join(__dirname, "index.html"));
 });
 
 app.get("/index.html", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.sendFile(path.join(__dirname, "index.html"));
 });
 
@@ -87,10 +89,12 @@ app.get("/live.html", (req, res) => {
 });
 
 app.get("/app.js", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.type("application/javascript").sendFile(path.join(__dirname, "app.js"));
 });
 
 app.get("/style.css", (req, res) => {
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   res.type("text/css").sendFile(path.join(__dirname, "style.css"));
 });
 
@@ -432,6 +436,21 @@ async function initializeDatabase() {
       user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       last_created_at BIGINT NOT NULL DEFAULT 0
     );
+
+    CREATE TABLE IF NOT EXISTS live_rooms (
+      room_id TEXT PRIMARY KEY,
+      owner_id TEXT NOT NULL,
+      owner_name TEXT NOT NULL,
+      room_name TEXT NOT NULL,
+      is_private BOOLEAN NOT NULL DEFAULT FALSE,
+      join_code TEXT,
+      invite_token TEXT,
+      created_at BIGINT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_live_rooms_created
+      ON live_rooms(created_at DESC);
+
 
     -- Count previously saved Design Studio projects toward the FREE allowance.
     INSERT INTO design_usage (user_id, generated_count)
@@ -1781,16 +1800,39 @@ function liveRoomSummary(roomId, room) {
   };
 }
 
-app.get("/api/live/rooms", auth, (req, res) => {
-  const open = [];
-  const closed = [];
-  for (const [roomId, room] of liveRooms.entries()) {
-    const summary = liveRoomSummary(roomId, room);
-    (room.isPrivate ? closed : open).push(summary);
+app.get("/api/live/rooms", auth, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT room_id, owner_id, owner_name, room_name, is_private,
+              join_code, invite_token, created_at
+       FROM live_rooms
+       ORDER BY created_at DESC`
+    );
+    const open = [];
+    const closed = [];
+    for (const row of result.rows) {
+      let room = liveRooms.get(row.room_id);
+      if (!room) {
+        room = {
+          ownerId: row.owner_id,
+          ownerName: row.owner_name,
+          name: row.room_name,
+          isPrivate: row.is_private,
+          joinCode: row.join_code,
+          inviteToken: row.invite_token,
+          members: new Map(),
+          createdAt: Number(row.created_at)
+        };
+        liveRooms.set(row.room_id, room);
+      }
+      const summary = liveRoomSummary(row.room_id, room);
+      (room.isPrivate ? closed : open).push(summary);
+    }
+    return res.json({ open, closed });
+  } catch (error) {
+    console.error("Pinsk Live room list:", error.message);
+    return res.status(500).json({ error: "Не удалось загрузить список комнат." });
   }
-  open.sort((a, b) => a.createdAt - b.createdAt);
-  closed.sort((a, b) => a.createdAt - b.createdAt);
-  return res.json({ open, closed });
 });
 
 app.post("/api/live/rooms", auth, async (req, res) => {
@@ -1807,6 +1849,13 @@ app.post("/api/live/rooms", auth, async (req, res) => {
       members: new Map(),
       createdAt: Date.now()
     };
+    await pool.query(
+      `INSERT INTO live_rooms
+        (room_id, owner_id, owner_name, room_name, is_private, join_code, invite_token, created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+      [roomId, room.ownerId, room.ownerName, room.name, room.isPrivate,
+       room.joinCode, room.inviteToken, room.createdAt]
+    );
     liveRooms.set(roomId, room);
     return res.json({
       success: true,
@@ -1821,22 +1870,59 @@ app.post("/api/live/rooms", auth, async (req, res) => {
   }
 });
 
-app.post("/api/live/join-by-code", auth, (req, res) => {
-  const code = String(req.body.code || "").trim().toUpperCase();
-  if (!/^[A-F0-9]{12}$/.test(code)) {
-    return res.status(400).json({ error: "Введи двенадцатизначный код закрытой комнаты." });
-  }
-  for (const [roomId, room] of liveRooms.entries()) {
-    if (room.isPrivate && room.joinCode === code) {
-      return res.json({ success: true, roomId, access: code });
+app.post("/api/live/join-by-code", auth, async (req, res) => {
+  try {
+    const code = String(req.body.code || "").trim().toUpperCase();
+    if (!/^[A-F0-9]{12}$/.test(code)) {
+      return res.status(400).json({ error: "Введи двенадцатизначный код закрытой комнаты." });
     }
+    const result = await pool.query(
+      `SELECT room_id, owner_id, owner_name, room_name, is_private,
+              join_code, invite_token, created_at
+       FROM live_rooms WHERE is_private = TRUE AND join_code = $1 LIMIT 1`,
+      [code]
+    );
+    const row = result.rows[0];
+    if (!row) return res.status(404).json({ error: "Закрытая комната с таким кодом не найдена." });
+    if (!liveRooms.has(row.room_id)) {
+      liveRooms.set(row.room_id, {
+        ownerId: row.owner_id, ownerName: row.owner_name, name: row.room_name,
+        isPrivate: row.is_private, joinCode: row.join_code, inviteToken: row.invite_token,
+        members: new Map(), createdAt: Number(row.created_at)
+      });
+    }
+    return res.json({ success: true, roomId: row.room_id, access: code });
+  } catch (error) {
+    console.error("Pinsk Live join by code:", error.message);
+    return res.status(500).json({ error: "Не удалось найти комнату." });
   }
-  return res.status(404).json({ error: "Закрытая комната с таким кодом не найдена." });
 });
 
-app.get("/api/live/:roomId/events", auth, (req, res) => {
+app.get("/api/live/:roomId/events", auth, async (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
-  const room = liveRooms.get(roomId);
+  let room = liveRooms.get(roomId);
+  if (!room) {
+    try {
+      const stored = await pool.query(
+        `SELECT room_id, owner_id, owner_name, room_name, is_private,
+                join_code, invite_token, created_at
+         FROM live_rooms WHERE room_id = $1 LIMIT 1`,
+        [roomId]
+      );
+      const row = stored.rows[0];
+      if (row) {
+        room = {
+          ownerId: row.owner_id, ownerName: row.owner_name, name: row.room_name,
+          isPrivate: row.is_private, joinCode: row.join_code, inviteToken: row.invite_token,
+          members: new Map(), createdAt: Number(row.created_at)
+        };
+        liveRooms.set(roomId, room);
+      }
+    } catch (error) {
+      console.error("Pinsk Live room restore:", error.message);
+      return res.status(500).json({ error: "Не удалось восстановить комнату." });
+    }
+  }
   if (!room) return res.status(404).json({ error: "Комната не найдена или уже закрыта." });
   if (!liveCanAccess(room, req.query.access)) {
     return res.status(403).json({ error: "Для входа в эту закрытую комнату нужен код или приглашение." });
