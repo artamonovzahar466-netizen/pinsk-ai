@@ -2372,18 +2372,19 @@ async function reserveWebsiteGeneration(user) {
 }
 
 async function completeWebsiteGeneration(userId) {
+  // Complete the quota reservation and start the cooldown atomically.
+  // The separate cooldown table survives deletion of Design Studio history.
   await pool.query(`
-    UPDATE design_usage
-    SET generated_count = generated_count + 1,
-        generation_in_progress = FALSE
-    WHERE user_id = $1
-  `, [userId]);
-
-  // Cooldown starts only after a new website was generated successfully.
-  // It is stored separately from project history and survives history deletion.
-  await pool.query(`
+    WITH completed AS (
+      UPDATE design_usage
+      SET generated_count = generated_count + 1,
+          generation_in_progress = FALSE
+      WHERE user_id = $1
+      RETURNING user_id
+    )
     INSERT INTO design_create_cooldowns (user_id, last_created_at)
-    VALUES ($1, EXTRACT(EPOCH FROM NOW())::BIGINT)
+    SELECT user_id, EXTRACT(EPOCH FROM NOW())::BIGINT
+    FROM completed
     ON CONFLICT (user_id) DO UPDATE
     SET last_created_at = EXCLUDED.last_created_at
   `, [userId]);
