@@ -46,7 +46,13 @@ function liveRemoveMember(roomId, clientId) {
   if (member.heartbeat) clearInterval(member.heartbeat);
   room.members.delete(clientId);
   liveBroadcast(roomId, "peer-left", { id: clientId });
-  // Keep empty rooms available in the lobby; reconnecting users can rejoin.
+
+  // Automatically remove both public and private rooms when the last participant leaves.
+  if (room.members.size === 0) {
+    liveRooms.delete(roomId);
+    pool.query("DELETE FROM live_rooms WHERE room_id = $1", [roomId])
+      .catch(error => console.error("Pinsk Live empty room cleanup:", error.message));
+  }
 }
 
 function liveBroadcast(roomId, event, payload, exceptId = null) {
