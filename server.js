@@ -2027,12 +2027,17 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
   }, firstEventId);
 
   let lastId = firstEventId;
+  let lastHeartbeatAt = Date.now();
   let polling = false;
   const heartbeat = setInterval(async () => {
     if (res.writableEnded || polling) return;
     polling = true;
     try {
-      await pool.query("UPDATE live_members SET last_seen = $1 WHERE client_id = $2", [Date.now(), clientId]);
+      const now = Date.now();
+      if (now - lastHeartbeatAt >= 15000) {
+        await pool.query("UPDATE live_members SET last_seen = $1 WHERE client_id = $2", [now, clientId]);
+        lastHeartbeatAt = now;
+      }
       const eventsResult = await pool.query(
         `SELECT id, event_type, recipient_id, payload
          FROM live_events
