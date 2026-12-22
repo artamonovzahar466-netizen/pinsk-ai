@@ -1844,11 +1844,23 @@ app.post("/api/live/rooms", auth, async (req, res) => {
       ownerName: String(req.user.name || "Участник").slice(0, 50),
       name: String(req.body.name || "").trim().slice(0, 60) || (isPrivate ? "Закрытая комната" : "Открытая комната"),
       isPrivate,
-      joinCode: isPrivate ? crypto.randomBytes(6).toString("hex").toUpperCase() : null,
+      joinCode: isPrivate ? String(req.body.joinCode || "").trim().toUpperCase() : null,
       inviteToken: isPrivate ? crypto.randomBytes(24).toString("hex") : null,
       members: new Map(),
       createdAt: Date.now()
     };
+    if (isPrivate && !/^[A-Z0-9_-]{4,32}$/.test(room.joinCode || "")) {
+      return res.status(400).json({ error: "Придумай код длиной от 4 до 32 символов: латинские буквы, цифры, дефис или подчёркивание." });
+    }
+    if (isPrivate) {
+      const duplicate = await pool.query(
+        `SELECT 1 FROM live_rooms WHERE is_private = TRUE AND join_code = $1 LIMIT 1`,
+        [room.joinCode]
+      );
+      if (duplicate.rows.length) {
+        return res.status(409).json({ error: "Такой код уже занят. Придумай другой." });
+      }
+    }
     await pool.query(
       `INSERT INTO live_rooms
         (room_id, owner_id, owner_name, room_name, is_private, join_code, invite_token, created_at)
@@ -1873,8 +1885,8 @@ app.post("/api/live/rooms", auth, async (req, res) => {
 app.post("/api/live/join-by-code", auth, async (req, res) => {
   try {
     const code = String(req.body.code || "").trim().toUpperCase();
-    if (!/^[A-F0-9]{12}$/.test(code)) {
-      return res.status(400).json({ error: "Введи двенадцатизначный код закрытой комнаты." });
+    if (!/^[A-Z0-9_-]{4,32}$/.test(code)) {
+      return res.status(400).json({ error: "Код должен содержать от 4 до 32 символов: латинские буквы, цифры, дефис или подчёркивание." });
     }
     const result = await pool.query(
       `SELECT room_id, owner_id, owner_name, room_name, is_private,
