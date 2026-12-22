@@ -204,7 +204,7 @@
 })();
 </script>
 
-<script>if("serviceWorker" in navigator){window.addEventListener("load",()=>navigator.serviceWorker.register("/sw.js").catch(error=>console.warn("Pinsk offline cache:",error)));}</script>
+<script>if("serviceWorker" in navigator){window.addEventListener("load",async()=>{try{const registrations=await navigator.serviceWorker.getRegistrations();for(const registration of registrations){await registration.update();}}catch(error){console.warn("Pinsk cache refresh:",error)}});}</script>
   <script src="/app.js" defer></script>
 </body>
 </html>
