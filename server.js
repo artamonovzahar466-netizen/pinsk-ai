@@ -1952,8 +1952,12 @@ app.post("/api/live/join-by-code", auth, async (req, res) => {
     const row = result.rows[0];
     if (!row) return res.status(404).json({ error: "Закрытая комната с таким кодом не найдена." });
     const room = liveRooms.get(row.room_id);
-    if (!room || (room.members.size === 0 && Date.now() - Number(room.createdAt || row.created_at) >= 30000)) {
-      if (room) liveRooms.delete(row.room_id);
+    const emptySince = room ? Number(room.emptySince || room.createdAt || row.created_at) : 0;
+    if (!room || (room.members.size === 0 && Date.now() - emptySince >= 30000)) {
+      if (room) {
+        if (room.emptyTimer) clearTimeout(room.emptyTimer);
+        liveRooms.delete(row.room_id);
+      }
       await pool.query("DELETE FROM live_rooms WHERE room_id = $1", [row.room_id]);
       return res.status(404).json({ error: "Комната уже закрыта: в ней не осталось участников." });
     }
@@ -2055,6 +2059,10 @@ app.post("/api/live/:roomId/leave", auth, (req, res) => {
   if (member && member.userId === req.user.id) {
     liveRemoveMember(roomId, clientId);
     if (member.res && !member.res.writableEnded) member.res.end();
+    if (room && room.members.size === 0) {
+      if (room.emptyTimer) clearTimeout(room.emptyTimer);
+      void liveDeleteEmptyRoom(roomId, room);
+    }
   }
   return res.json({ success: true });
 });
