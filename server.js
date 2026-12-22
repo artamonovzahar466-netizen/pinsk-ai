@@ -1834,10 +1834,37 @@ app.get("/api/live/rooms", auth, async (req, res) => {
       const summary = liveRoomSummary(row.room_id, room);
       (room.isPrivate ? closed : open).push(summary);
     }
-    return res.json({ open, closed });
+    return res.json({ open, closed, isAdmin: req.user.role === "OWNER" && String(req.user.email || "").toLowerCase() === OWNER_EMAIL });
   } catch (error) {
     console.error("Pinsk Live room list:", error.message);
     return res.status(500).json({ error: "Не удалось загрузить список комнат." });
+  }
+});
+
+app.post("/api/live/:roomId/delete", auth, requireOwner, async (req, res) => {
+  const roomId = String(req.params.roomId || "").toLowerCase();
+  try {
+    const room = liveRooms.get(roomId);
+    if (room) {
+      for (const member of room.members.values()) {
+        if (member.heartbeat) clearInterval(member.heartbeat);
+        liveEmit(member, "room-deleted", { roomId });
+        if (member.res && !member.res.writableEnded) member.res.end();
+      }
+      room.members.clear();
+      liveRooms.delete(roomId);
+    }
+    const result = await pool.query(
+      "DELETE FROM live_rooms WHERE room_id = $1 RETURNING room_id",
+      [roomId]
+    );
+    if (!result.rowCount) {
+      return res.status(404).json({ error: "Комната уже удалена или не найдена." });
+    }
+    return res.json({ success: true, roomId });
+  } catch (error) {
+    console.error("Pinsk Live admin room delete:", error.message);
+    return res.status(500).json({ error: "Не удалось удалить комнату." });
   }
 });
 
@@ -1972,7 +1999,7 @@ app.get("/api/live/:roomId/events", auth, async (req, res) => {
     if (!res.writableEnded) res.write(": ping\\n\\n");
   }, 20000);
 
-  req.on("close", () => liveRemoveMember(roomId, clientId));
+  res.on("close", () => liveRemoveMember(roomId, clientId));
 });
 
 app.post("/api/live/:roomId/chat", auth, (req, res) => {
