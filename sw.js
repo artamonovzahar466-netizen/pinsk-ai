@@ -1,6 +1,6 @@
 "use strict";
 
-const CACHE_NAME = "pinsk-shell-v1";
+const CACHE_NAME = "pinsk-shell-v2";
 const APP_FILES = [
   "/",
   "/index.html",
@@ -39,42 +39,22 @@ self.addEventListener("fetch", event => {
   const isAppAsset = ["/style.css", "/app.js"].includes(url.pathname);
   if (!isAppDocument && !isAppAsset) return;
 
-  if (isAppAsset) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE_NAME);
-      const cached = await cache.match(request);
-      const network = fetch(request).then(response => {
-        if (response && response.ok) cache.put(request, response.clone());
-        return response;
-      }).catch(() => null);
-      if (cached) {
-        event.waitUntil(network.then(() => undefined));
-        return cached;
+  // Always prefer the latest server version. Cache is only an offline fallback.
+  event.respondWith((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    try {
+      const response = await fetch(request, { cache: "no-store" });
+      if (response && response.ok) {
+        const copy = response.clone();
+        event.waitUntil(cache.put(request, copy));
       }
-      return (await network) || new Response("Pinsk is temporarily unavailable. Please reconnect.", {
+      return response;
+    } catch {
+      const cached = await cache.match(request, { ignoreSearch: true });
+      return cached || new Response("Pinsk is temporarily unavailable. Please reconnect.", {
         status: 503,
         headers: { "Content-Type": "text/plain; charset=utf-8" }
       });
-    })());
-    return;
-  }
-
-  event.respondWith((async () => {
-    const cache = await caches.open(CACHE_NAME);
-    const cached = await cache.match(request, { ignoreSearch: true });
-    const network = fetch(request).then(response => {
-      if (response && response.ok) cache.put(request, response.clone());
-      return response;
-    }).catch(() => null);
-
-    if (cached) {
-      event.waitUntil(network.then(() => undefined));
-      return cached;
     }
-
-    return (await network) || new Response("Pinsk is temporarily unavailable. Please reconnect.", {
-      status: 503,
-      headers: { "Content-Type": "text/plain; charset=utf-8" }
-    });
   })());
 });
