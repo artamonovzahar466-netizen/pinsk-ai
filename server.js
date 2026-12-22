@@ -432,6 +432,11 @@ async function initializeDatabase() {
       last_started_at BIGINT NOT NULL DEFAULT 0
     );
 
+    CREATE TABLE IF NOT EXISTS design_create_cooldowns (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      last_created_at BIGINT NOT NULL DEFAULT 0
+    );
+
     -- Count previously saved Design Studio projects toward the FREE allowance.
     INSERT INTO design_usage (user_id, generated_count)
     SELECT user_id, COUNT(*)::INTEGER
@@ -2372,6 +2377,15 @@ async function completeWebsiteGeneration(userId) {
     SET generated_count = generated_count + 1,
         generation_in_progress = FALSE
     WHERE user_id = $1
+  `, [userId]);
+
+  // Cooldown starts only after a new website was generated successfully.
+  // It is stored separately from project history and survives history deletion.
+  await pool.query(`
+    INSERT INTO design_create_cooldowns (user_id, last_created_at)
+    VALUES ($1, EXTRACT(EPOCH FROM NOW())::BIGINT)
+    ON CONFLICT (user_id) DO UPDATE
+    SET last_created_at = EXCLUDED.last_created_at
   `, [userId]);
 }
 
@@ -4632,6 +4646,22 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
       });
     }
 
+    const createCooldownSeconds = websiteCreateCooldownSeconds(req.user);
+    const createCooldownResult = await pool.query(
+      `SELECT GREATEST(0, $2::BIGINT - (EXTRACT(EPOCH FROM NOW())::BIGINT - last_created_at))::INTEGER AS remaining
+       FROM design_create_cooldowns
+       WHERE user_id = $1`,
+      [req.user.id, createCooldownSeconds]
+    );
+    const createCooldownRemaining = Number(createCooldownResult.rows[0]?.remaining || 0);
+    if (createCooldownRemaining > 0) {
+      return res.status(429).json({
+        error: `Новый сайт можно создать через ${Math.floor(createCooldownRemaining / 60)} мин. ${String(createCooldownRemaining % 60).padStart(2, "0")} сек.`,
+        code: "WEBSITE_CREATE_COOLDOWN",
+        retryAfter: createCooldownRemaining
+      });
+    }
+
     const limits = limitsFor(req.user);
 
     if (limits.messages !== Infinity) {
@@ -4913,6 +4943,35 @@ app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (
   }
 });
 
+
+// ==========================================
+// DESIGN STUDIO — NEW WEBSITE CREATION COOLDOWN
+// FREE: 5 minutes. PRO / PRO_ANNUAL / OWNER: 3 minutes.
+// ==========================================
+function websiteCreateCooldownSeconds(user) {
+  const role = String(user?.role || "FREE").toUpperCase();
+  return role === "FREE" ? 300 : 180;
+}
+
+app.get("/api/design/create-cooldown", auth, async (req, res) => {
+  try {
+    const cooldownSeconds = websiteCreateCooldownSeconds(req.user);
+    const result = await pool.query(
+      `SELECT GREATEST(0, $2::BIGINT - (EXTRACT(EPOCH FROM NOW())::BIGINT - last_created_at))::INTEGER AS "remainingSeconds"
+       FROM design_create_cooldowns
+       WHERE user_id = $1`,
+      [req.user.id, cooldownSeconds]
+    );
+    return res.json({
+      success: true,
+      cooldownSeconds,
+      remainingSeconds: Number(result.rows[0]?.remainingSeconds || 0)
+    });
+  } catch (error) {
+    console.error("Design Studio creation cooldown read error:", error.message);
+    return res.status(500).json({ error: "Не удалось проверить таймер создания сайта." });
+  }
+});
 
 // ==========================================
 // DESIGN STUDIO — WEBSITE REFINEMENT COOLDOWN
