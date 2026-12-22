@@ -1756,24 +1756,91 @@ app.post("/api/auth/reset-password", async (req, res) => {
 // ==========================================
 
 // ==========================================
-// PINSK LIVE — temporary rooms, chat and WebRTC signaling
+// PINSK LIVE — public and private rooms, chat and WebRTC signaling
 // ==========================================
+
+function liveCanAccess(room, credential) {
+  if (!room) return false;
+  if (!room.isPrivate) return true;
+  const value = String(credential || "");
+  return Boolean(value) && (
+    value === room.joinCode ||
+    value === room.inviteToken
+  );
+}
+
+function liveRoomSummary(roomId, room) {
+  return {
+    roomId,
+    name: room.name,
+    ownerName: room.ownerName,
+    participants: room.members.size,
+    maxParticipants: 8,
+    isPrivate: Boolean(room.isPrivate),
+    createdAt: room.createdAt
+  };
+}
+
+app.get("/api/live/rooms", auth, (req, res) => {
+  const open = [];
+  const closed = [];
+  for (const [roomId, room] of liveRooms.entries()) {
+    const summary = liveRoomSummary(roomId, room);
+    (room.isPrivate ? closed : open).push(summary);
+  }
+  open.sort((a, b) => a.createdAt - b.createdAt);
+  closed.sort((a, b) => a.createdAt - b.createdAt);
+  return res.json({ open, closed });
+});
 
 app.post("/api/live/rooms", auth, async (req, res) => {
   try {
     const roomId = crypto.randomBytes(6).toString("hex");
-    liveRooms.set(roomId, { ownerId: req.user.id, members: new Map(), createdAt: Date.now() });
-    return res.json({ success: true, roomId });
+    const isPrivate = req.body.isPrivate === true;
+    const room = {
+      ownerId: req.user.id,
+      ownerName: String(req.user.name || "Участник").slice(0, 50),
+      name: String(req.body.name || "").trim().slice(0, 60) || (isPrivate ? "Закрытая комната" : "Открытая комната"),
+      isPrivate,
+      joinCode: isPrivate ? crypto.randomBytes(4).toString("hex").toUpperCase() : null,
+      inviteToken: isPrivate ? crypto.randomBytes(24).toString("hex") : null,
+      members: new Map(),
+      createdAt: Date.now()
+    };
+    liveRooms.set(roomId, room);
+    return res.json({
+      success: true,
+      roomId,
+      isPrivate,
+      joinCode: room.joinCode,
+      inviteToken: room.inviteToken
+    });
   } catch (error) {
     console.error("Pinsk Live create room:", error.message);
     return res.status(500).json({ error: "Не удалось создать комнату." });
   }
 });
 
+app.post("/api/live/join-by-code", auth, (req, res) => {
+  const code = String(req.body.code || "").trim().toUpperCase();
+  if (!/^[A-F0-9]{8}$/.test(code)) {
+    return res.status(400).json({ error: "Введи восьмизначный код закрытой комнаты." });
+  }
+  for (const [roomId, room] of liveRooms.entries()) {
+    if (room.isPrivate && room.joinCode === code) {
+      return res.json({ success: true, roomId, access: code });
+    }
+  }
+  return res.status(404).json({ error: "Закрытая комната с таким кодом не найдена." });
+});
+
 app.get("/api/live/:roomId/events", auth, (req, res) => {
   const roomId = String(req.params.roomId || "").toLowerCase();
   const room = liveRooms.get(roomId);
   if (!room) return res.status(404).json({ error: "Комната не найдена или уже закрыта." });
+  if (!liveCanAccess(room, req.query.access)) {
+    return res.status(403).json({ error: "Для входа в эту закрытую комнату нужен код или приглашение." });
+  }
   if (room.members.size >= 8) return res.status(409).json({ error: "В комнате уже 8 участников." });
 
   const clientId = crypto.randomUUID();
@@ -1798,7 +1865,7 @@ app.get("/api/live/:roomId/events", auth, (req, res) => {
   liveBroadcast(roomId, "peer-joined", { id: clientId, name: member.name }, clientId);
 
   member.heartbeat = setInterval(() => {
-    if (!res.writableEnded) res.write(": ping\n\n");
+    if (!res.writableEnded) res.write(": ping\\n\\n");
   }, 20000);
 
   req.on("close", () => liveRemoveMember(roomId, clientId));
