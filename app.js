@@ -247,6 +247,8 @@ let studioCurrentVersionId = null;
 let studioHistorySaveTimer = null;
 let studioRefineCooldownUntil = 0;
 let studioRefineCooldownInterval = null;
+let studioCreateCooldownUntil = 0;
+let studioCreateCooldownInterval = null;
 
 function studioStorageKey() {
   const account = String(currentUser?.email || currentUser?.id || "guest").toLowerCase();
@@ -2670,6 +2672,7 @@ function renderStudio() {
   saveStudioState();
   loadStudioHistoryFromServer();
   loadStudioRefineCooldown();
+  loadStudioCreateCooldown();
 }
 
 async function loadStudioHistoryFromServer() {
@@ -2893,6 +2896,7 @@ async function generateStudioWebsite(event) {
     saveStudioVersion(prompt, files);
     studioWebsiteTask.status = "done";
     studioWebsiteTask.finishedAt = Date.now();
+    await loadStudioCreateCooldown();
     saveStudioState();
 
     // Обновляем элементы только если пользователь всё ещё находится в Design Studio.
@@ -2917,6 +2921,11 @@ async function generateStudioWebsite(event) {
       toast("Сайт готов! Он сохранён в истории Студии дизайна.");
     }
   } catch (error) {
+    if (Number(error.retryAfter) > 0) {
+      startStudioCreateCooldown(error.retryAfter);
+    } else {
+      await loadStudioCreateCooldown();
+    }
     studioWebsiteTask.status = "error";
     studioWebsiteTask.error = error.message || "Не удалось создать сайт.";
     saveStudioState();
@@ -2927,8 +2936,12 @@ async function generateStudioWebsite(event) {
     }
   } finally {
     if (currentPage === "studio" && $("studioWebsiteSubmit")) {
-      $("studioWebsiteSubmit").disabled = false;
-      $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
+      if (studioCreateCooldownUntil > Date.now()) {
+        renderStudioCreateCooldown();
+      } else {
+        $("studioWebsiteSubmit").disabled = false;
+        $("studioWebsiteSubmit").textContent = "⌘ Сгенерировать сайт";
+      }
     }
   }
 }
@@ -3075,6 +3088,49 @@ async function editStudioImage(event) {
   } finally {
     button.disabled = false;
     button.textContent = "✦ Изменить изображение";
+  }
+}
+
+function renderStudioCreateCooldown() {
+  const button = $("studioWebsiteSubmit");
+  if (!button) return;
+
+  const remaining = Math.max(0, Math.ceil((studioCreateCooldownUntil - Date.now()) / 1000));
+  if (remaining <= 0) {
+    if (studioCreateCooldownInterval) {
+      clearInterval(studioCreateCooldownInterval);
+      studioCreateCooldownInterval = null;
+    }
+    studioCreateCooldownUntil = 0;
+    if (studioWebsiteTask?.status !== "running") {
+      button.disabled = false;
+      button.textContent = "⌘ Сгенерировать сайт";
+    }
+    return;
+  }
+
+  const minutes = Math.floor(remaining / 60);
+  const seconds = String(remaining % 60).padStart(2, "0");
+  button.disabled = true;
+  button.textContent = `⌘ Новый сайт через ${minutes}:${seconds}`;
+}
+
+function startStudioCreateCooldown(seconds) {
+  const duration = Math.max(0, Number(seconds) || 0);
+  studioCreateCooldownUntil = Date.now() + duration * 1000;
+  if (studioCreateCooldownInterval) clearInterval(studioCreateCooldownInterval);
+  renderStudioCreateCooldown();
+  if (duration > 0) {
+    studioCreateCooldownInterval = setInterval(renderStudioCreateCooldown, 1000);
+  }
+}
+
+async function loadStudioCreateCooldown() {
+  try {
+    const data = await api("/api/design/create-cooldown");
+    startStudioCreateCooldown(data.remainingSeconds);
+  } catch (error) {
+    console.warn("Не удалось загрузить таймер создания сайта:", error.message);
   }
 }
 
