@@ -4135,6 +4135,9 @@ async function renderAdmin() {
       <input id="adminSearch" placeholder="Поиск пользователей">
       <button class="secondary-button" id="adminRefresh">Обновить</button>
       <div id="adminUsersList">Загрузка...</div>
+      <h3>История входов и безопасность</h3>
+      <p>IP, примерное местоположение и время входа. Данные видны только владельцу.</p>
+      <div id="adminSecurityLogins">Загрузка...</div>
     </div>
   `;
 
@@ -4146,10 +4149,12 @@ async function renderAdmin() {
   $("adminRefresh")?.addEventListener("click", async () => {
     await loadAdminStats();
     await loadAdminUsers();
+    await loadAdminSecurityLogins();
   });
 
   await loadAdminStats();
   await loadAdminUsers();
+  await loadAdminSecurityLogins();
 }
 
 async function loadAdminStats() {
@@ -4197,6 +4202,34 @@ async function loadAdminUsers() {
       </div>
     `).join("");
 
+  } catch (error) {
+    container.textContent = error.message;
+  }
+}
+
+async function loadAdminSecurityLogins() {
+  const container = $("adminSecurityLogins");
+  if (!container) return;
+  try {
+    const entries = await api("/api/admin/security-logins");
+    if (!Array.isArray(entries) || !entries.length) {
+      container.innerHTML = "<p>Пока нет записей о входах.</p>";
+      return;
+    }
+    container.innerHTML = entries.map(entry => {
+      const location = [entry.city, entry.country].filter(Boolean).map(escapeHTML).join(", ");
+      const date = entry.created_at ? new Date(entry.created_at).toLocaleString() : "—";
+      return `
+        <div class="dashboard-card">
+          <h3>${escapeHTML(entry.name || "Пользователь")}</h3>
+          <p>${escapeHTML(entry.email || "")}</p>
+          <p><strong>IP:</strong> ${escapeHTML(entry.ip_address || "—")}</p>
+          <p><strong>Местоположение:</strong> ${location || "Не определено"}</p>
+          <p><strong>Способ входа:</strong> ${escapeHTML(entry.login_method || "—")}</p>
+          <p><strong>Дата:</strong> ${escapeHTML(date)}</p>
+        </div>
+      `;
+    }).join("");
   } catch (error) {
     container.textContent = error.message;
   }
