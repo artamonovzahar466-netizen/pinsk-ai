@@ -470,6 +470,20 @@ async function initializeDatabase() {
     );
 
     -- PASSWORD RESET
+    CREATE TABLE IF NOT EXISTS security_login_events (
+      id BIGSERIAL PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      ip_address TEXT NOT NULL,
+      country TEXT,
+      city TEXT,
+      login_method TEXT NOT NULL DEFAULT 'email',
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_security_login_events_created
+      ON security_login_events(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_security_login_events_user
+      ON security_login_events(user_id, created_at DESC);
+
     CREATE TABLE IF NOT EXISTS password_resets (
       email TEXT PRIMARY KEY,
       code_hash TEXT NOT NULL,
@@ -1116,6 +1130,55 @@ function requireOwner(req, res, next) {
   next();
 }
 
+async function recordSecurityLogin(user, req, method = "email") {
+  try {
+    let ip = String(req.ip || req.socket?.remoteAddress || "").trim();
+    if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+    if (!ip || ip === "::1" || ip === "127.0.0.1") ip = "unknown";
+
+    let country = null;
+    let city = null;
+    // Geo lookup is server-side and best-effort; login never depends on it.
+    // Private/reserved IPs are stored but not sent to a geolocation provider.
+    const isPublicIPv4 = /^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(ip) &&
+      ip.split(".").every(part => Number(part) <= 255) &&
+      !ip.startsWith("10.") && !ip.startsWith("192.168.") &&
+      !ip.startsWith("172.16.") && !ip.startsWith("127.") &&
+      !ip.startsWith("169.254.");
+    const isPublicIPv6 = ip.includes(":") && !/^(::1|fc|fd|fe80)/i.test(ip);
+
+    if (ip !== "unknown" && (isPublicIPv4 || isPublicIPv6)) {
+      try {
+        const response = await fetch("https://ipwho.is/" + encodeURIComponent(ip), {
+          signal: AbortSignal.timeout(2500),
+          headers: { Accept: "application/json" }
+        });
+        if (response.ok) {
+          const geo = await response.json();
+          if (geo && geo.success !== false) {
+            country = typeof geo.country === "string" ? geo.country.slice(0, 100) : null;
+            city = typeof geo.city === "string" ? geo.city.slice(0, 100) : null;
+          }
+        }
+      } catch (geoError) {
+        // IP and timestamp are still recorded if geolocation is unavailable.
+      }
+    }
+
+    await pool.query(
+      `INSERT INTO security_login_events
+        (user_id, ip_address, country, city, login_method)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [user.id, ip, country, city, String(method).slice(0, 30)]
+    );
+    await pool.query(
+      "DELETE FROM security_login_events WHERE created_at < NOW() - INTERVAL '90 days'"
+    );
+  } catch (error) {
+    console.error("Security login log error:", error.message);
+  }
+}
+
 async function issueSession(user, res, req) {
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
@@ -1126,6 +1189,7 @@ async function issueSession(user, res, req) {
   `, [hashToken(token), user.id, expiresAt]);
 
   setSessionCookie(res, token, req);
+  void recordSecurityLogin(user, req, "email");
 }
 
 
@@ -2484,6 +2548,24 @@ app.get("/api/admin/users", auth, requireOwner, async (req, res) => {
     res.status(500).json({
       error: "Не удалось получить пользователей."
     });
+  }
+});
+
+app.get("/api/admin/security-logins", auth, requireOwner, async (req, res) => {
+  try {
+    const result = await pool.query(`
+      SELECT e.id, u.name, u.email, e.ip_address, e.country, e.city,
+             e.login_method, e.created_at
+      FROM security_login_events e
+      JOIN users u ON u.id = e.user_id
+      ORDER BY e.created_at DESC
+      LIMIT 300
+    `);
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(result.rows);
+  } catch (error) {
+    console.error("Admin security login log error:", error.message);
+    return res.status(500).json({ error: "Не удалось загрузить историю входов." });
   }
 });
 
