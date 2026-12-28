@@ -4686,6 +4686,33 @@ function initEvents() {
     addSelectedFiles(event.target.files);
   });
 
+  // Вставка скриншотов и изображений из буфера обмена через Ctrl+V.
+  document.addEventListener("paste", event => {
+    if (currentPage !== "chat") return;
+    const prompt = $("prompt");
+    if (!prompt || document.activeElement !== prompt) return;
+    const items = Array.from(event.clipboardData?.items || []);
+    const pastedImages = items
+      .filter(item => item.kind === "file" && item.type.startsWith("image/") &&
+        ["image/png", "image/jpeg", "image/webp", "image/gif"].includes(item.type.toLowerCase()))
+      .map((item, index) => {
+        const blob = item.getAsFile();
+        if (!blob) return null;
+        const extension = (blob.type.split("/")[1] || "png").replace("jpeg", "jpg");
+        return new File([blob], "clipboard-" + Date.now() + "-" + index + "." + extension, {
+          type: blob.type || "image/png",
+          lastModified: Date.now()
+        });
+      })
+      .filter(Boolean);
+    if (!pastedImages.length) return;
+    event.preventDefault();
+    addSelectedFiles(pastedImages);
+    toast(pastedImages.length === 1
+      ? "Скриншот добавлен. Можешь отправить его в Pinsk."
+      : "Изображения добавлены. Можешь отправить их в Pinsk.");
+  });
+
   $("mobileMenu")?.addEventListener("click", () => {
     $("sidebar")?.classList.toggle("open");
   });
