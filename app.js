@@ -1328,7 +1328,8 @@ function showProfile() {
     <div class="profile-modal">
       <h2>Мой аккаунт</h2>
       <h3>${escapeHTML(currentUser.name)}</h3>
-      <p>${escapeHTML(currentUser.email)}</p>
+      ${currentUser.authProvider ? `<p>Способ входа: ${escapeHTML(currentUser.authProvider === "telegram_gateway" || currentUser.authProvider === "telegram" ? "Telegram" : currentUser.authProvider === "vk" ? "ВКонтакте" : currentUser.authProvider)}</p>` : (currentUser.email ? `<p>${escapeHTML(currentUser.email)}</p>` : "")}
+      ${currentUser.loginName ? `<p>Логин Pinsk: <strong>${escapeHTML(currentUser.loginName)}</strong></p>` : ""}
       <p>Тариф: ${escapeHTML(role)}</p>
       ${role === "OWNER" ? "<p>Владелец Pinsk AI. Полный доступ без ограничений.</p>" : ""}
       <button class="secondary-button" id="profileEditName">Изменить имя</button>
