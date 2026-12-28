@@ -1000,24 +1000,75 @@ function showAuth(mode = "login") {
     window.location.href = "/api/auth/vk/start";
   });
 
-  window.onPinskTelegramAuth = async telegramUser => {
-    try {
-      const result = await api("/api/auth/telegram", {
-        method: "POST",
-        body: JSON.stringify(telegramUser)
-      });
-      if (!result.user) throw new Error("Не удалось создать сессию.");
-      currentUser = result.user;
-      closeModal();
-      updateProfile();
-      await loadUsage();
-      await loadHistory();
-      renderPage("chat");
-      toast("Добро пожаловать в Pinsk!");
-    } catch (error) {
-      socialError(error.message);
-    }
-  };
+
+  async function completeTelegramGatewayLogin(result) {
+    if (!result.user) throw new Error("Не удалось создать сессию.");
+    currentUser = result.user;
+    closeModal();
+    updateProfile();
+    await loadUsage();
+    await loadHistory();
+    renderPage("chat");
+    toast("Добро пожаловать в Pinsk!");
+  }
+
+  function showTelegramGatewayAuth() {
+    showModal(`
+      <div class="auth-box">
+        <h2>Вход через Telegram</h2>
+        <p id="telegramGatewayHint">Укажи номер телефона, который привязан к Telegram. Код придёт в официальный чат Telegram «Verification Codes».</p>
+        <label>Номер телефона</label>
+        <input id="telegramGatewayPhone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+79991234567">
+        <label style="display:flex;align-items:flex-start;gap:8px;margin:12px 0">
+          <input id="telegramGatewayConsent" type="checkbox" style="width:auto;margin-top:3px">
+          <span>Я разрешаю Pinsk отправить мне код подтверждения на этот номер через Telegram.</span>
+        </label>
+        <button class="primary-button" id="telegramGatewaySend">Отправить код</button>
+        <div id="telegramGatewayCodeArea" hidden>
+          <label>Код из Telegram</label>
+          <input id="telegramGatewayCode" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456">
+          <button class="primary-button" id="telegramGatewayVerify">Подтвердить и войти</button>
+        </div>
+        <p id="telegramGatewayError" class="error-text" role="alert"></p>
+        <p class="auth-switch"><a href="#" id="telegramGatewayBack">Назад ко входу</a></p>
+      </div>
+    `);
+    let requestId = "";
+    const sendButton = $("telegramGatewaySend");
+    const verifyButton = $("telegramGatewayVerify");
+    const error = $("telegramGatewayError");
+    $("telegramGatewayBack")?.addEventListener("click", event => { event.preventDefault(); showAuth("login"); });
+    sendButton?.addEventListener("click", async () => {
+      const phone = $("telegramGatewayPhone")?.value.trim() || "";
+      if (!$("telegramGatewayConsent")?.checked) { error.textContent = "Подтверди согласие на получение кода."; return; }
+      sendButton.disabled = true; sendButton.textContent = "Отправляем..."; error.textContent = "";
+      try {
+        const data = await api("/api/auth/telegram-gateway/send", { method: "POST", body: JSON.stringify({ phone }) });
+        requestId = data.requestId;
+        $("telegramGatewayCodeArea").hidden = false;
+        $("telegramGatewayHint").textContent = data.message || "Код отправлен в Telegram.";
+        $("telegramGatewayPhone").disabled = true;
+        $("telegramGatewayConsent").disabled = true;
+        $("telegramGatewayCode")?.focus();
+      } catch (err) {
+        error.textContent = err.message;
+        sendButton.disabled = false; sendButton.textContent = "Отправить код";
+      }
+    });
+    verifyButton?.addEventListener("click", async () => {
+      const code = $("telegramGatewayCode")?.value.trim() || "";
+      if (!/^\d{4,8}$/.test(code)) { error.textContent = "Введи код из Telegram."; return; }
+      verifyButton.disabled = true; verifyButton.textContent = "Проверяем..."; error.textContent = "";
+      try {
+        const result = await api("/api/auth/telegram-gateway/verify", { method: "POST", body: JSON.stringify({ requestId, code }) });
+        await completeTelegramGatewayLogin(result);
+      } catch (err) {
+        error.textContent = err.message;
+        verifyButton.disabled = false; verifyButton.textContent = "Подтвердить и войти";
+      }
+    });
+    $("telegramGatewayCode")?.addEventListener("keydown", event => { if (event.key === "Enter") verifyButton?.click(); });
+  }
 
   (async () => {
     try {
@@ -1026,24 +1077,10 @@ function showAuth(mode = "login") {
       if (vkButton) vkButton.hidden = !providers.vk;
       const tgButton = $("pinskTelegramLogin");
       if (tgButton) tgButton.hidden = !providers.telegram;
-      if (providers.telegram && providers.telegramUsername) {
-        const widget = document.createElement("script");
-        widget.async = true;
-        widget.src = "https://telegram.org/js/telegram-widget.js?22";
-        widget.setAttribute("data-telegram-login", providers.telegramUsername);
-        widget.setAttribute("data-size", "large");
-        widget.setAttribute("data-radius", "8");
-        widget.setAttribute("data-onauth", "onPinskTelegramAuth(user)");
-        widget.setAttribute("data-request-access", "write");
-        $("pinskTelegramWidget")?.appendChild(widget);
-        if (tgButton) tgButton.hidden = true;
-      }
     } catch {}
   })();
 
-  $("pinskTelegramLogin")?.addEventListener("click", () => {
-    socialError("Настройка Telegram Login ещё не завершена.");
-  });
+  $("pinskTelegramLogin")?.addEventListener("click", showTelegramGatewayAuth);
 
   $("authSwitch")?.addEventListener("click", event => {
     event.preventDefault();
