@@ -45,7 +45,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
     if (user) {
       if (Number(user.is_blocked) === 1) return res.status(403).json({ error: "Аккаунт заблокирован администратором." });
       await issueSession(user, res, req, provider);
-      return res.json({ success: true, user: publicUser(user) });
+      return req._socialRedirect ? res.redirect("/") : res.json({ success: true, user: publicUser(user) });
     }
 
     const suppliedEmail = String(profile.email || "").trim().toLowerCase();
@@ -91,7 +91,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
     }
     if (!user) return res.status(500).json({ error: "Не удалось создать аккаунт." });
     await issueSession(user, res, req, provider);
-    return res.json({ success: true, user: publicUser(user) });
+    return req._socialRedirect ? res.redirect("/") : res.json({ success: true, user: publicUser(user) });
   }
 
   app.post("/api/auth/telegram", async (req, res) => {
@@ -175,12 +175,11 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
       const profile = info.user || info;
       const providerId = profile.user_id || profile.id;
       if (!providerId) throw new Error("VK did not return user id");
-      const result = await finishSocial("vk", providerId, {
+      req._socialRedirect = true;
+      return await finishSocial("vk", providerId, {
         name: [profile.first_name, profile.last_name].filter(Boolean).join(" ") || "VK",
         email: profile.email || ""
       }, req, res);
-      if (result && result.statusCode >= 400) return;
-      return res.redirect("/");
     } catch (error) {
       console.error("VK auth error:", error.message);
       return res.redirect("/?social_error=vk_failed");
