@@ -947,6 +947,49 @@ function showSetNewPassword(email, code, notice = "") {
   });
 }
 
+function showSocialPasswordSetup(suggestedLogin = "") {
+  showModal(`
+    <div class="auth-box">
+      <h2>Создай логин и пароль Pinsk</h2>
+      <p>Telegram или VK подтвердил твой аккаунт. Придумай логин и пароль — в следующий раз входи без номера и кода.</p>
+      <label>Логин Pinsk</label>
+      <input id="socialLoginName" type="text" minlength="4" maxlength="24" autocomplete="username" value="${escapeHTML(suggestedLogin)}" placeholder="Например, zahar_2026">
+      <label>Пароль</label>
+      <input id="socialLoginPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Минимум 8 символов">
+      <label>Повтори пароль</label>
+      <input id="socialLoginPasswordRepeat" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Повтори пароль">
+      <button class="primary-button" id="saveSocialPassword">Сохранить и продолжить</button>
+      <p id="socialPasswordError" class="error-text" role="alert"></p>
+    </div>
+  `);
+  const save = async () => {
+    const loginName = $("socialLoginName")?.value.trim() || "";
+    const password = $("socialLoginPassword")?.value || "";
+    const repeat = $("socialLoginPasswordRepeat")?.value || "";
+    const error = $("socialPasswordError");
+    const button = $("saveSocialPassword");
+    if (!/^[a-zA-Z0-9._-]{4,24}$/.test(loginName)) { error.textContent = "Логин: 4–24 символа, латинские буквы, цифры, точка, дефис или подчёркивание."; return; }
+    if (password.length < 8 || password.length > 128) { error.textContent = "Пароль должен содержать от 8 до 128 символов."; return; }
+    if (password !== repeat) { error.textContent = "Пароли не совпадают."; return; }
+    button.disabled = true; button.textContent = "Сохраняем..."; error.textContent = "";
+    try {
+      const result = await api("/api/auth/social/set-password", { method: "POST", body: JSON.stringify({ loginName, password }) });
+      currentUser = result.user;
+      closeModal();
+      updateProfile();
+      await loadUsage();
+      await loadHistory();
+      renderPage("chat");
+      toast("Логин и пароль сохранены. Теперь входи без номера и кода.");
+    } catch (err) {
+      error.textContent = err.message;
+      button.disabled = false; button.textContent = "Сохранить и продолжить";
+    }
+  };
+  $("saveSocialPassword")?.addEventListener("click", save);
+  ["socialLoginName","socialLoginPassword","socialLoginPasswordRepeat"].forEach(id => $(id)?.addEventListener("keydown", e => { if (e.key === "Enter") save(); }));
+}
+
 function showAuth(mode = "login") {
   const register = mode === "register";
 
@@ -960,8 +1003,8 @@ function showAuth(mode = "login") {
         <input id="authName" maxlength="50" placeholder="Твоё имя">
       ` : ""}
 
-      <label>Email</label>
-      <input id="authEmail" type="email" placeholder="example@mail.com">
+      <label>${register ? "Email" : "Логин или email"}</label>
+      <input id="authEmail" type="${register ? "email" : "text"}" autocomplete="username" placeholder="${register ? "example@mail.com" : "Логин или email"}">
 
       <label>Пароль</label>
       <input id="authPassword" type="password" placeholder="Пароль">
@@ -1004,6 +1047,10 @@ function showAuth(mode = "login") {
   async function completeTelegramGatewayLogin(result) {
     if (!result.user) throw new Error("Не удалось создать сессию.");
     currentUser = result.user;
+    if (result.needsPasswordSetup) {
+      showSocialPasswordSetup(result.loginName || result.user.loginName || "");
+      return;
+    }
     closeModal();
     updateProfile();
     await loadUsage();
@@ -1122,11 +1169,9 @@ function showAuth(mode = "login") {
         register ? "/api/auth/register" : "/api/auth/login",
         {
           method: "POST",
-          body: JSON.stringify({
-            name,
-            email,
-            password
-          })
+          body: JSON.stringify(register
+            ? { name, email, password }
+            : { identifier: email, password })
         }
       );
 
@@ -6019,6 +6064,10 @@ async function init() {
 
   if (authResult === true) {
     document.body.classList.add("pinsk-auth-ready");
+    if (new URLSearchParams(location.search).get("social_setup") === "1") {
+      history.replaceState({}, "", location.pathname);
+      showSocialPasswordSetup(currentUser?.loginName || "");
+    }
     // Синхронизируем историю и лимиты параллельно, не задерживая интерфейс.
     Promise.all([loadUsage(), loadHistory()]).catch(error => {
       console.error("Синхронизация аккаунта:", error);
