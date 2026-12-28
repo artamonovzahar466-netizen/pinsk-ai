@@ -485,6 +485,14 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS auth_code_requests (
+      id BIGSERIAL PRIMARY KEY,
+      recipient_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_auth_code_requests_recipient_created
+      ON auth_code_requests(recipient_hash, created_at DESC);
+
     -- PASSWORD RESET
     CREATE TABLE IF NOT EXISTS security_login_events (
       id BIGSERIAL PRIMARY KEY,
@@ -901,6 +909,34 @@ function hashToken(token) {
     .digest("hex");
 }
 
+async function reserveAuthCodeRequest(identity) {
+  const normalized = String(identity || "").trim().toLowerCase();
+  if (!normalized) return false;
+  const recipientHash = crypto.createHash("sha256").update(normalized).digest("hex");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [recipientHash]);
+    await client.query("DELETE FROM auth_code_requests WHERE created_at < NOW() - INTERVAL '1 hour'");
+    const count = await client.query(
+      "SELECT COUNT(*)::int AS count FROM auth_code_requests WHERE recipient_hash=$1 AND created_at > NOW() - INTERVAL '1 hour'",
+      [recipientHash]
+    );
+    if (Number(count.rows[0]?.count || 0) >= 5) {
+      await client.query("ROLLBACK");
+      return false;
+    }
+    await client.query("INSERT INTO auth_code_requests(recipient_hash) VALUES($1)", [recipientHash]);
+    await client.query("COMMIT");
+    return true;
+  } catch (error) {
+    try { await client.query("ROLLBACK"); } catch {}
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
 function passwordHash(password, salt) {
   return crypto.scryptSync(password, salt, 64).toString("hex");
 }
@@ -1285,6 +1321,10 @@ app.post("/api/auth/register", async (req, res) => {
       });
     }
 
+    if (!(await reserveAuthCodeRequest("email:" + email))) {
+      return res.status(429).json({ error: "Лимит исчерпан: не более 5 запросов кода за час. Попробуй позже." });
+    }
+
     const code = String(crypto.randomInt(100000, 1000000));
 
     const codeHash = crypto.createHash("sha256")
@@ -1533,6 +1573,10 @@ app.post("/api/auth/resend-code", async (req, res) => {
       });
     }
 
+    if (!(await reserveAuthCodeRequest("email:" + email))) {
+      return res.status(429).json({ error: "Лимит исчерпан: не более 5 запросов кода за час. Попробуй позже." });
+    }
+
     const code = String(crypto.randomInt(100000, 1000000));
 
     const codeHash = crypto.createHash("sha256")
@@ -1747,6 +1791,10 @@ app.post("/api/auth/forgot-password", async (req, res) => {
       return res.status(429).json({
         error: "Подожди минуту перед повторной отправкой кода."
       });
+    }
+
+    if (!(await reserveAuthCodeRequest("email:" + email))) {
+      return res.status(429).json({ error: "Лимит исчерпан: не более 5 запросов кода за час. Попробуй позже." });
     }
 
     const code = String(crypto.randomInt(100000, 1000000));
