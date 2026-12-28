@@ -54,7 +54,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
       const existing = await pool.query("SELECT id FROM users WHERE LOWER(email)=$1", [suppliedEmail]);
       if (existing.rows.length) {
         return res.status(409).json({
-          error: "Этот email уже зарегистрирован. Сначала войди через почту, затем подключи соцсеть в настройках аккаунта."
+          error: "Этот email уже используется. Войди через существующий аккаунт Pinsk, чтобы не создать второй профиль."
         });
       }
     }
@@ -161,6 +161,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
         device_id: String(req.query.device_id)
       });
       form.set("code", String(req.query.code));
+      form.set("service_token", process.env.VK_ID_SERVICE_TOKEN);
       const tokenResponse = await fetch("https://id.vk.ru/oauth2/auth", {
         method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form
       });
