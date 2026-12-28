@@ -37,7 +37,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
 
   async function finishSocial(provider, providerId, profile, req, res) {
     const found = await pool.query(
-      `SELECT u.* FROM social_identities s JOIN users u ON u.id=s.user_id
+      `SELECT u.*, s.password_configured FROM social_identities s JOIN users u ON u.id=s.user_id
        WHERE s.provider=$1 AND s.provider_user_id=$2 LIMIT 1`,
       [provider, String(providerId)]
     );
@@ -45,7 +45,9 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
     if (user) {
       if (Number(user.is_blocked) === 1) return res.status(403).json({ error: "Аккаунт заблокирован администратором." });
       await issueSession(user, res, req, provider);
-      return req._socialRedirect ? res.redirect("/") : res.json({ success: true, user: publicUser(user) });
+      const configured = Boolean(user.password_configured);
+      if (req._socialRedirect) return res.redirect(configured ? "/" : "/?social_setup=1");
+      return res.json({ success: true, user: publicUser(user), needsPasswordSetup: !configured, loginName: user.login_name || "" });
     }
 
     const suppliedEmail = String(profile.email || "").trim().toLowerCase();
@@ -60,19 +62,21 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
 
     const displayName = String(profile.name || profile.first_name || provider).trim().slice(0, 50) || provider;
     const internalEmail = suppliedEmail || (provider + "_" + String(providerId) + "@social.pinsk.invalid");
-    const password = crypto.randomBytes(48).toString("hex");
     const userId = crypto.randomUUID();
+    const loginName = provider === "telegram_gateway"
+      ? ("tg_" + crypto.createHash("sha256").update(String(providerId)).digest("hex").slice(0, 10))
+      : ("vk_" + String(providerId).replace(/[^a-zA-Z0-9]/g, "").slice(0, 18));
     const role = internalEmail === ownerEmail || internalEmail === limitedOwnerEmail ? "OWNER" : "FREE";
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
       const inserted = await client.query(`
-        INSERT INTO users (id,name,email,password_hash,role)
-        VALUES ($1,$2,$3,$4,$5)
-        RETURNING id,name,email,role,created_at,is_blocked
-      `, [userId, displayName, internalEmail, makePasswordHash(password), role]);
+        INSERT INTO users (id,name,email,password_hash,role,login_name)
+        VALUES ($1,$2,$3,$4,$5,$6)
+        RETURNING id,name,email,login_name,role,created_at,is_blocked
+      `, [userId, displayName, internalEmail, makePasswordHash(crypto.randomBytes(48).toString("hex")), role, loginName]);
       await client.query(
-        "INSERT INTO social_identities (provider,provider_user_id,user_id) VALUES ($1,$2,$3)",
+        "INSERT INTO social_identities (provider,provider_user_id,user_id,password_configured) VALUES ($1,$2,$3,FALSE)",
         [provider, String(providerId), userId]
       );
       await client.query("COMMIT");
@@ -91,7 +95,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
     }
     if (!user) return res.status(500).json({ error: "Не удалось создать аккаунт." });
     await issueSession(user, res, req, provider);
-    return req._socialRedirect ? res.redirect("/") : res.json({ success: true, user: publicUser(user) });
+    return req._socialRedirect ? res.redirect("/?social_setup=1") : res.json({ success: true, user: publicUser(user), needsPasswordSetup: true, loginName: user.login_name || loginName });
   }
 
 
