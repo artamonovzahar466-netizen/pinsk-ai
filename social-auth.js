@@ -103,6 +103,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
       CREATE TABLE IF NOT EXISTS telegram_gateway_verifications (
         request_id TEXT PRIMARY KEY,
         phone_number TEXT NOT NULL,
+        ip_address TEXT NOT NULL DEFAULT '',
         expires_at BIGINT NOT NULL,
         attempts INTEGER NOT NULL DEFAULT 0,
         created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -110,6 +111,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
       CREATE INDEX IF NOT EXISTS idx_telegram_gateway_verifications_expiry
         ON telegram_gateway_verifications(expires_at);
     `);
+    await pool.query("ALTER TABLE telegram_gateway_verifications ADD COLUMN IF NOT EXISTS ip_address TEXT NOT NULL DEFAULT ''");
     gatewayTableReady = true;
   }
 
@@ -149,14 +151,22 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
         [phone]
       );
       if (recent.rows.length) return res.status(429).json({ error: "Подожди минуту перед повторной отправкой кода." });
+      const ip = String(req.ip || req.socket?.remoteAddress || "").slice(0, 100);
+      const ipCount = await pool.query(
+        "SELECT COUNT(*)::int AS count FROM telegram_gateway_verifications WHERE ip_address=$1 AND created_at > NOW() - INTERVAL '1 hour'",
+        [ip]
+      );
+      if (Number(ipCount.rows[0]?.count || 0) >= 10) {
+        return res.status(429).json({ error: "Слишком много запросов с этого подключения. Попробуй позже." });
+      }
 
       const result = await gatewayRequest("sendVerificationMessage", {
         phone_number: phone, code_length: 6, ttl: 600, payload: "pinsk-auth"
       });
       if (!result.request_id) throw new Error("Telegram Gateway не вернул идентификатор запроса.");
       await pool.query(
-        "INSERT INTO telegram_gateway_verifications(request_id,phone_number,expires_at) VALUES($1,$2,$3)",
-        [String(result.request_id), phone, Date.now() + 10 * 60 * 1000]
+        "INSERT INTO telegram_gateway_verifications(request_id,phone_number,ip_address,expires_at) VALUES($1,$2,$3,$4)",
+        [String(result.request_id), phone, ip, Date.now() + 10 * 60 * 1000]
       );
       return res.json({ success: true, requestId: String(result.request_id), message: "Код отправлен в Telegram, в чат «Verification Codes»." });
     } catch (error) {
