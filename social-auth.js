@@ -30,8 +30,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
   app.get("/api/auth/providers", (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     res.json({
-      telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_BOT_USERNAME),
-      telegramUsername: process.env.TELEGRAM_BOT_USERNAME || "",
+      telegram: Boolean(process.env.TELEGRAM_GATEWAY_TOKEN),
       vk: Boolean(process.env.VK_ID_CLIENT_ID && process.env.VK_ID_SERVICE_TOKEN)
     });
   });
@@ -94,6 +93,114 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
     await issueSession(user, res, req, provider);
     return req._socialRedirect ? res.redirect("/") : res.json({ success: true, user: publicUser(user) });
   }
+
+
+  // Telegram Gateway phone verification (no bot / no Telegram Login Widget).
+  let gatewayTableReady = false;
+  async function ensureGatewayTable() {
+    if (gatewayTableReady) return;
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS telegram_gateway_verifications (
+        request_id TEXT PRIMARY KEY,
+        phone_number TEXT NOT NULL,
+        expires_at BIGINT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_telegram_gateway_verifications_expiry
+        ON telegram_gateway_verifications(expires_at);
+    `);
+    gatewayTableReady = true;
+  }
+
+  async function gatewayRequest(method, body) {
+    const token = process.env.TELEGRAM_GATEWAY_TOKEN;
+    if (!token) throw new Error("Telegram Gateway не настроен на сервере.");
+    const response = await fetch("https://gatewayapi.telegram.org/" + method, {
+      method: "POST",
+      headers: { "Authorization": "Bearer " + token, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(12000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.ok !== true) {
+      const code = String(data.error || "GATEWAY_REQUEST_FAILED");
+      const messages = {
+        ACCESS_TOKEN_INVALID: "Токен Telegram Gateway недействителен. Проверь TELEGRAM_GATEWAY_TOKEN в Render.",
+        PHONE_NUMBER_INVALID: "Номер телефона указан неверно. Используй международный формат, например +79991234567.",
+        USER_NOT_FOUND: "Этот номер не может получать коды через Telegram.",
+        BALANCE_TOO_LOW: "На балансе Telegram Gateway недостаточно средств."
+      };
+      throw new Error(messages[code] || ("Telegram Gateway: " + code));
+    }
+    return data.result || {};
+  }
+
+  app.post("/api/auth/telegram-gateway/send", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      await ensureGatewayTable();
+      const phone = String(req.body.phone || "").replace(/[\s().-]/g, "");
+      if (!/^\+[1-9]\d{7,14}$/.test(phone)) {
+        return res.status(400).json({ error: "Введи номер в международном формате, например +79991234567." });
+      }
+      const recent = await pool.query(
+        "SELECT created_at FROM telegram_gateway_verifications WHERE phone_number=$1 AND created_at > NOW() - INTERVAL '60 seconds' LIMIT 1",
+        [phone]
+      );
+      if (recent.rows.length) return res.status(429).json({ error: "Подожди минуту перед повторной отправкой кода." });
+
+      const result = await gatewayRequest("sendVerificationMessage", {
+        phone_number: phone, code_length: 6, ttl: 600, payload: "pinsk-auth"
+      });
+      if (!result.request_id) throw new Error("Telegram Gateway не вернул идентификатор запроса.");
+      await pool.query(
+        "INSERT INTO telegram_gateway_verifications(request_id,phone_number,expires_at) VALUES($1,$2,$3)",
+        [String(result.request_id), phone, Date.now() + 10 * 60 * 1000]
+      );
+      return res.json({ success: true, requestId: String(result.request_id), message: "Код отправлен в Telegram, в чат «Verification Codes»." });
+    } catch (error) {
+      console.error("Telegram Gateway send error:", error.message);
+      return res.status(400).json({ error: error.message || "Не удалось отправить код через Telegram." });
+    }
+  });
+
+  app.post("/api/auth/telegram-gateway/verify", async (req, res) => {
+    try {
+      res.setHeader("Cache-Control", "no-store");
+      await ensureGatewayTable();
+      const requestId = String(req.body.requestId || "").trim();
+      const code = String(req.body.code || "").trim();
+      if (!requestId || !/^\d{4,8}$/.test(code)) {
+        return res.status(400).json({ error: "Введи код из Telegram." });
+      }
+      const pendingResult = await pool.query(
+        "SELECT * FROM telegram_gateway_verifications WHERE request_id=$1",
+        [requestId]
+      );
+      const pending = pendingResult.rows[0];
+      if (!pending || Number(pending.expires_at) <= Date.now()) {
+        if (pending) await pool.query("DELETE FROM telegram_gateway_verifications WHERE request_id=$1", [requestId]);
+        return res.status(400).json({ error: "Срок действия кода истёк. Запроси новый." });
+      }
+      if (Number(pending.attempts) >= 5) return res.status(429).json({ error: "Слишком много попыток. Запроси новый код." });
+
+      const result = await gatewayRequest("checkVerificationStatus", { request_id: requestId, code });
+      const status = result.verification_status && result.verification_status.status;
+      if (status !== "code_valid") {
+        await pool.query("UPDATE telegram_gateway_verifications SET attempts=attempts+1 WHERE request_id=$1", [requestId]);
+        const message = status === "code_max_attempts_exceeded" ? "Превышено число попыток. Запроси новый код."
+          : status === "expired" ? "Срок действия кода истёк. Запроси новый."
+          : "Неверный код. Проверь его и попробуй ещё раз.";
+        return res.status(400).json({ error: message });
+      }
+      await pool.query("DELETE FROM telegram_gateway_verifications WHERE request_id=$1", [requestId]);
+      return await finishSocial("telegram_gateway", pending.phone_number, { name: "Пользователь Telegram" }, req, res);
+    } catch (error) {
+      console.error("Telegram Gateway verify error:", error.message);
+      return res.status(400).json({ error: error.message || "Не удалось проверить код Telegram." });
+    }
+  });
 
   app.post("/api/auth/telegram", async (req, res) => {
     try {
