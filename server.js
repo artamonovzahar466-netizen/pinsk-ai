@@ -13,6 +13,7 @@ const pdfParse = require("pdf-parse");
 const mammoth = require("mammoth");
 const XLSX = require("xlsx");
 const sharp = require("sharp");
+const { registerSocialAuthRoutes } = require("./social-auth");
 
 const {
   initGeminiKeysTable,
@@ -418,6 +419,16 @@ async function initializeDatabase() {
       role TEXT NOT NULL DEFAULT 'FREE',
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
       is_blocked INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS social_identities (
+      id BIGSERIAL PRIMARY KEY,
+      provider TEXT NOT NULL,
+      provider_user_id TEXT NOT NULL,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(provider, provider_user_id),
+      UNIQUE(provider, user_id)
     );
 
     CREATE TABLE IF NOT EXISTS sessions (
@@ -1179,7 +1190,7 @@ async function recordSecurityLogin(user, req, method = "email") {
   }
 }
 
-async function issueSession(user, res, req) {
+async function issueSession(user, res, req, loginMethod = "email") {
   const token = crypto.randomBytes(32).toString("hex");
   const expiresAt = Date.now() + 30 * 24 * 60 * 60 * 1000;
 
@@ -1189,9 +1200,18 @@ async function issueSession(user, res, req) {
   `, [hashToken(token), user.id, expiresAt]);
 
   setSessionCookie(res, token, req);
-  void recordSecurityLogin(user, req, "email");
+  void recordSecurityLogin(user, req, loginMethod);
 }
 
+
+// Social login routes (Telegram Login Widget + VK ID OAuth 2.1).
+registerSocialAuthRoutes(app, pool, {
+  issueSession,
+  makePasswordHash,
+  publicUser,
+  ownerEmail: OWNER_EMAIL,
+  limitedOwnerEmail: LIMITED_OWNER_EMAIL
+});
 
 // ==========================================
 // REGISTRATION
