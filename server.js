@@ -366,13 +366,33 @@ app.use("/api/auth/forgot-password", securityRateLimit({
   windowMs: 60 * 60 * 1000, max: 5,
   message: "Слишком много запросов на восстановление пароля. Попробуй позже."
 }));
-app.use("/api/auth/resend-verification", securityRateLimit({
+app.use("/api/auth/resend-code", securityRateLimit({
   windowMs: 60 * 60 * 1000, max: 5,
   message: "Слишком много запросов кода. Попробуй позже."
 }));
 app.use("/api/auth/verify-email", securityRateLimit({
   windowMs: 15 * 60 * 1000, max: 10,
   message: "Слишком много попыток проверки кода. Подожди 15 минут."
+}));
+app.use("/api/auth/verify-reset-code", securityRateLimit({
+  windowMs: 15 * 60 * 1000, max: 10,
+  message: "Слишком много попыток проверки кода. Подожди 15 минут."
+}));
+app.use("/api/auth/reset-password", securityRateLimit({
+  windowMs: 60 * 60 * 1000, max: 5,
+  message: "Слишком много попыток смены пароля. Попробуй позже."
+}));
+app.use("/api/images/generate", securityRateLimit({
+  windowMs: 60 * 60 * 1000, max: 30,
+  message: "Слишком много запросов на создание изображений. Попробуй позже."
+}));
+app.use("/api/image/generate", securityRateLimit({
+  windowMs: 60 * 60 * 1000, max: 30,
+  message: "Слишком много запросов на создание изображений. Попробуй позже."
+}));
+app.use("/api/design/generate", securityRateLimit({
+  windowMs: 60 * 60 * 1000, max: 20,
+  message: "Слишком много запросов к Студии дизайна. Попробуй позже."
 }));
 
 app.use(express.json({ limit: "25mb" }));
