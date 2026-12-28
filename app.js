@@ -970,6 +970,16 @@ function showAuth(mode = "login") {
         ${register ? "Зарегистрироваться" : "Войти"}
       </button>
 
+      <div style="display:flex;align-items:center;gap:10px;margin:18px 0 12px;color:var(--muted,#999);font-size:12px">
+        <span style="height:1px;background:var(--border,#333);flex:1"></span>
+        ИЛИ ЧЕРЕЗ
+        <span style="height:1px;background:var(--border,#333);flex:1"></span>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
+        <button type="button" id="pinskTelegramLogin" class="secondary-button" style="min-height:44px">Telegram</button>
+        <button type="button" id="pinskVkLogin" class="secondary-button" style="min-height:44px">ВКонтакте</button>
+      </div>
+      <div id="pinskTelegramWidget" style="display:flex;justify-content:center;margin-bottom:12px"></div>
       <p id="authError" class="error-text"></p>
 
       ${!register ? '<p class="auth-switch"><a href="#" id="forgotPasswordLink">Забыли пароль?</a></p>' : ""}
@@ -980,6 +990,60 @@ function showAuth(mode = "login") {
       </p>
     </div>
   `);
+
+  const socialError = message => {
+    const target = $("authError");
+    if (target) target.textContent = message || "Не удалось войти через соцсеть.";
+  };
+
+  $("pinskVkLogin")?.addEventListener("click", () => {
+    window.location.href = "/api/auth/vk/start";
+  });
+
+  window.onPinskTelegramAuth = async telegramUser => {
+    try {
+      const result = await api("/api/auth/telegram", {
+        method: "POST",
+        body: JSON.stringify(telegramUser)
+      });
+      if (!result.user) throw new Error("Не удалось создать сессию.");
+      currentUser = result.user;
+      closeModal();
+      updateProfile();
+      await loadUsage();
+      await loadHistory();
+      renderPage("chat");
+      toast("Добро пожаловать в Pinsk!");
+    } catch (error) {
+      socialError(error.message);
+    }
+  };
+
+  (async () => {
+    try {
+      const providers = await api("/api/auth/providers");
+      const vkButton = $("pinskVkLogin");
+      if (vkButton) vkButton.hidden = !providers.vk;
+      const tgButton = $("pinskTelegramLogin");
+      if (tgButton) tgButton.hidden = !providers.telegram;
+      if (providers.telegram && providers.telegramUsername) {
+        const widget = document.createElement("script");
+        widget.async = true;
+        widget.src = "https://telegram.org/js/telegram-widget.js?22";
+        widget.setAttribute("data-telegram-login", providers.telegramUsername);
+        widget.setAttribute("data-size", "large");
+        widget.setAttribute("data-radius", "8");
+        widget.setAttribute("data-onauth", "onPinskTelegramAuth(user)");
+        widget.setAttribute("data-request-access", "write");
+        $("pinskTelegramWidget")?.appendChild(widget);
+        if (tgButton) tgButton.hidden = true;
+      }
+    } catch {}
+  })();
+
+  $("pinskTelegramLogin")?.addEventListener("click", () => {
+    socialError("Настройка Telegram Login ещё не завершена.");
+  });
 
   $("authSwitch")?.addEventListener("click", event => {
     event.preventDefault();
