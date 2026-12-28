@@ -101,9 +101,42 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
 
   // Telegram Gateway phone verification (no bot / no Telegram Login Widget).
   let gatewayTableReady = false;
+  async function reserveGatewayCodeRequest(phone) {
+    const recipientHash = crypto.createHash("sha256").update("phone:" + String(phone).trim()).digest("hex");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [recipientHash]);
+      await client.query("DELETE FROM auth_code_requests WHERE created_at < NOW() - INTERVAL '1 hour'");
+      const count = await client.query(
+        "SELECT COUNT(*)::int AS count FROM auth_code_requests WHERE recipient_hash=$1 AND created_at > NOW() - INTERVAL '1 hour'",
+        [recipientHash]
+      );
+      if (Number(count.rows[0]?.count || 0) >= 5) {
+        await client.query("ROLLBACK");
+        return false;
+      }
+      await client.query("INSERT INTO auth_code_requests(recipient_hash) VALUES($1)", [recipientHash]);
+      await client.query("COMMIT");
+      return true;
+    } catch (error) {
+      try { await client.query("ROLLBACK"); } catch {}
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async function ensureGatewayTable() {
     if (gatewayTableReady) return;
     await pool.query(`
+      CREATE TABLE IF NOT EXISTS auth_code_requests (
+        id BIGSERIAL PRIMARY KEY,
+        recipient_hash TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE INDEX IF NOT EXISTS idx_auth_code_requests_recipient_created
+        ON auth_code_requests(recipient_hash, created_at DESC);
       CREATE TABLE IF NOT EXISTS telegram_gateway_verifications (
         request_id TEXT PRIMARY KEY,
         phone_number TEXT NOT NULL,
@@ -155,14 +188,10 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
         [phone]
       );
       if (recent.rows.length) return res.status(429).json({ error: "Подожди минуту перед повторной отправкой кода." });
-      const ip = String(req.ip || req.socket?.remoteAddress || "").slice(0, 100);
-      const ipCount = await pool.query(
-        "SELECT COUNT(*)::int AS count FROM telegram_gateway_verifications WHERE ip_address=$1 AND created_at > NOW() - INTERVAL '1 hour'",
-        [ip]
-      );
-      if (Number(ipCount.rows[0]?.count || 0) >= 10) {
-        return res.status(429).json({ error: "Слишком много запросов с этого подключения. Попробуй позже." });
+      if (!(await reserveGatewayCodeRequest(phone))) {
+        return res.status(429).json({ error: "Лимит исчерпан: не более 5 запросов кода за час. Попробуй позже." });
       }
+      const ip = String(req.ip || req.socket?.remoteAddress || "").slice(0, 100);
 
       const result = await gatewayRequest("sendVerificationMessage", {
         phone_number: phone, code_length: 6, ttl: 600, payload: "pinsk-auth"
