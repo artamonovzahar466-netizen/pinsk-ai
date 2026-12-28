@@ -274,9 +274,105 @@ const PLAN_FEATURES = {
 
 app.set("trust proxy", 1);
 
+// Security headers are applied before every page and API response.
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), geolocation=(), payment=()");
+  res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+  res.setHeader("X-Permitted-Cross-Domain-Policies", "none");
+  if (req.secure || req.get("x-forwarded-proto") === "https") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+  next();
+});
+
+// Only Pinsk domains may make credentialed cross-origin API requests.
+// Additional origins can be explicitly configured in Render as PINSK_ALLOWED_ORIGINS.
+const allowedOrigins = new Set([
+  "https://pinsk-ai.onrender.com",
+  "https://pinskrender.com",
+  "https://www.pinskrender.com",
+  "https://pinsk.ai",
+  "https://www.pinsk.ai",
+  ...(process.env.PINSK_ALLOWED_ORIGINS || "").split(",").map(value => value.trim()).filter(Boolean)
+]);
+
+function isAllowedOrigin(origin) {
+  return !origin || allowedOrigins.has(origin);
+}
+
 app.use(cors({
-  origin: true,
-  credentials: true
+  origin(origin, callback) {
+    if (isAllowedOrigin(origin)) return callback(null, true);
+    return callback(new Error("Origin is not allowed by Pinsk security policy."));
+  },
+  credentials: true,
+  methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With"]
+}));
+
+// Browsers attach Origin to cross-site state-changing requests. Reject unknown
+// origins even if they try to send a simple request without a preflight.
+app.use((req, res, next) => {
+  if (["POST", "PUT", "PATCH", "DELETE"].includes(req.method)) {
+    const origin = req.get("origin");
+    if (origin && !isAllowedOrigin(origin)) {
+      return res.status(403).json({ error: "Запрос с этого сайта запрещён." });
+    }
+  }
+  next();
+});
+
+// Shared per-process throttling for sensitive endpoints. Render instances each
+// enforce this limit independently; a database-backed limiter can be added later.
+const securityRateBuckets = new Map();
+function securityRateLimit({ windowMs, max, message }) {
+  return (req, res, next) => {
+    const key = req.ip + ":" + req.path;
+    const now = Date.now();
+    let bucket = securityRateBuckets.get(key);
+    if (!bucket || now >= bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      securityRateBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (securityRateBuckets.size > 5000) {
+      for (const [bucketKey, value] of securityRateBuckets) {
+        if (now >= value.resetAt) securityRateBuckets.delete(bucketKey);
+      }
+    }
+    res.setHeader("RateLimit-Limit", String(max));
+    res.setHeader("RateLimit-Remaining", String(Math.max(0, max - bucket.count)));
+    res.setHeader("RateLimit-Reset", String(Math.ceil(bucket.resetAt / 1000)));
+    if (bucket.count > max) {
+      res.setHeader("Retry-After", String(Math.max(1, Math.ceil((bucket.resetAt - now) / 1000))));
+      return res.status(429).json({ error: message });
+    }
+    next();
+  };
+}
+
+app.use("/api/auth/login", securityRateLimit({
+  windowMs: 15 * 60 * 1000, max: 10,
+  message: "Слишком много попыток входа. Подожди 15 минут."
+}));
+app.use("/api/auth/register", securityRateLimit({
+  windowMs: 60 * 60 * 1000, max: 5,
+  message: "Слишком много попыток регистрации. Попробуй позже."
+}));
+app.use("/api/auth/forgot-password", securityRateLimit({
+  windowMs: 60 * 60 * 1000, max: 5,
+  message: "Слишком много запросов на восстановление пароля. Попробуй позже."
+}));
+app.use("/api/auth/resend-verification", securityRateLimit({
+  windowMs: 60 * 60 * 1000, max: 5,
+  message: "Слишком много запросов кода. Попробуй позже."
+}));
+app.use("/api/auth/verify-email", securityRateLimit({
+  windowMs: 15 * 60 * 1000, max: 10,
+  message: "Слишком много попыток проверки кода. Подожди 15 минут."
 }));
 
 app.use(express.json({ limit: "25mb" }));
