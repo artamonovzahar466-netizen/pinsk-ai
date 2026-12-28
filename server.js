@@ -731,6 +731,55 @@ const upload = multer({
   }
 });
 
+async function validateOneUploadedFile(file) {
+  const extension = path.extname(file.originalname).toLowerCase();
+  const buffer = file.buffer;
+  if (!buffer || !buffer.length) throw new Error("Загружен пустой файл.");
+  const starts = (...bytes) => bytes.every((value, index) => buffer[index] === value);
+  const isZip = starts(0x50,0x4b,0x03,0x04) || starts(0x50,0x4b,0x05,0x06) || starts(0x50,0x4b,0x07,0x08);
+  const imageExtensions = [".png",".jpg",".jpeg",".jfif",".webp",".gif"];
+  if (imageExtensions.includes(extension)) {
+    let metadata;
+    try { metadata = await sharp(buffer, { animated: true, failOn: "error" }).metadata(); }
+    catch { throw new Error("Файл изображения повреждён или имеет поддельный формат."); }
+    const expected = { ".png":["png"], ".jpg":["jpeg"], ".jpeg":["jpeg"], ".jfif":["jpeg"], ".webp":["webp"], ".gif":["gif"] };
+    if (!expected[extension]?.includes(metadata.format)) throw new Error("Содержимое изображения не соответствует расширению файла.");
+    return;
+  }
+  if (extension === ".pdf") {
+    if (buffer.subarray(0,5).toString("ascii") !== "%PDF-") throw new Error("Файл не является корректным PDF-документом.");
+    return;
+  }
+  if ([".docx",".xlsx"].includes(extension)) {
+    if (!isZip) throw new Error("Файл Office повреждён или имеет неверный формат.");
+    return;
+  }
+  if (extension === ".xls") {
+    if (!starts(0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1)) throw new Error("Файл не является корректной книгой Excel XLS.");
+    return;
+  }
+  if ([".csv",".txt",".md",".json",".html",".xml",".log"].includes(extension)) {
+    if (buffer.includes(0)) throw new Error("Текстовый файл содержит недопустимые бинарные данные.");
+    try { new TextDecoder("utf-8", { fatal: true }).decode(buffer); }
+    catch { throw new Error("Текстовый файл должен быть в кодировке UTF-8."); }
+    if (extension === ".json") {
+      try { JSON.parse(buffer.toString("utf8")); }
+      catch { throw new Error("Файл содержит некорректный JSON."); }
+    }
+    return;
+  }
+  throw new Error("Формат файла не поддерживается.");
+}
+async function validateUploadedFiles(req, res, next) {
+  try {
+    const files = [...(Array.isArray(req.files) ? req.files : []), ...(req.file ? [req.file] : [])];
+    for (const file of files) await validateOneUploadedFile(file);
+    next();
+  } catch (error) {
+    res.status(400).json({ error: error.message || "Не удалось проверить содержимое файла." });
+  }
+}
+
 function safeFileName(name) {
   return path.basename(String(name || "file"))
     .replace(/[^\p{L}\p{N}._ -]/gu, "_")
@@ -3103,7 +3152,7 @@ async function askGroqForAnalysis(messages, vision = false) {
   return String(answer).trim();
 }
 
-app.post("/api/analysis", auth, upload.single("file"), async (req, res) => {
+app.post("/api/analysis", auth, upload.single("file"), validateUploadedFiles, async (req, res) => {
   res.setHeader("Cache-Control", "no-store");
 
   try {
@@ -3842,6 +3891,7 @@ app.post(
   "/api/chat",
   auth,
   upload.array("files", MAX_FILES),
+  validateUploadedFiles,
   async (req, res) => {
     const userId = req.user.id;
 
@@ -4654,6 +4704,7 @@ app.post(
   "/api/images/edit",
   auth,
   upload.single("image"),
+  validateUploadedFiles,
   async (req, res) => {
     let reserved = false;
 
@@ -5072,7 +5123,7 @@ function parseStudioProject(raw) {
 // DESIGN STUDIO — WEBSITE GENERATION
 // ==========================================
 
-app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), async (req, res) => {
+app.post("/api/design/generate", auth, upload.array("files", MAX_FILES), validateUploadedFiles, async (req, res) => {
   let messageReserved = false;
   let websiteGenerationReserved = false;
 
