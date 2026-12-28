@@ -10,7 +10,7 @@ function readCookie(req, name) {
 }
 
 function base64url(buffer) {
-  return Buffer.from(buffer).toString("base64").replace(/=/g, "").replace(/\\+/g, "-").replace(/\\//g, "_");
+  return Buffer.from(buffer).toString("base64").replaceAll("=", "").replaceAll("+", "-").replaceAll("/", "_");
 }
 
 function safeEqualHex(a, b) {
@@ -23,7 +23,8 @@ function safeEqualHex(a, b) {
 
 async function registerSocialAuthRoutes(app, pool, helpers) {
   const { issueSession, makePasswordHash, publicUser, ownerEmail, limitedOwnerEmail } = helpers;
-  const baseUrl = String(process.env.APP_BASE_URL || "https://pinsk-ai.onrender.com").replace(/\\/$/, "");
+  const configuredBaseUrl = String(process.env.APP_BASE_URL || "https://pinsk-ai.onrender.com");
+  const baseUrl = configuredBaseUrl.endsWith("/") ? configuredBaseUrl.slice(0, -1) : configuredBaseUrl;
   const vkRedirect = baseUrl + "/api/auth/vk/callback";
 
   app.get("/api/auth/providers", (req, res) => {
@@ -49,7 +50,7 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
     }
 
     const suppliedEmail = String(profile.email || "").trim().toLowerCase();
-    if (suppliedEmail && /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(suppliedEmail)) {
+    if (suppliedEmail && suppliedEmail.includes("@") && suppliedEmail.length <= 254) {
       const existing = await pool.query("SELECT id FROM users WHERE LOWER(email)=$1", [suppliedEmail]);
       if (existing.rows.length) {
         return res.status(409).json({
@@ -106,11 +107,11 @@ async function registerSocialAuthRoutes(app, pool, helpers) {
       if (!receivedHash || !authDate || Math.abs(Date.now() / 1000 - authDate) > 86400) {
         return res.status(401).json({ error: "Данные Telegram устарели или недействительны." });
       }
-      const checkString = Object.keys(data).sort().map(key => key + "=" + String(data[key])).join("\\n");
+      const checkString = Object.keys(data).sort().map(key => key + "=" + String(data[key])).join("\n");
       const secret = crypto.createHash("sha256").update(token).digest();
       const expected = crypto.createHmac("sha256", secret).update(checkString).digest("hex");
       if (!safeEqualHex(expected, receivedHash)) return res.status(401).json({ error: "Не удалось подтвердить аккаунт Telegram." });
-      if (!/^\\d+$/.test(String(data.id || ""))) return res.status(400).json({ error: "Некорректный Telegram ID." });
+      if (!/^[0-9]+$/.test(String(data.id || ""))) return res.status(400).json({ error: "Некорректный Telegram ID." });
       return await finishSocial("telegram", data.id, {
         name: [data.first_name, data.last_name].filter(Boolean).join(" ") || data.username || "Telegram",
       }, req, res);
