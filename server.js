@@ -1189,24 +1189,74 @@ function requireOwner(req, res, next) {
   next();
 }
 
+function isPublicClientIp(value) {
+  const net = require("node:net");
+  let ip = String(value || "").trim();
+
+  if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+  if (net.isIP(ip) === 4) {
+    const octets = ip.split(".").map(Number);
+    const [a, b] = octets;
+    if (octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return false;
+
+    // Исключаем частные, локальные, служебные и зарезервированные IPv4-сети.
+    if (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && (b === 0 || b === 168)) ||
+      (a === 198 && (b === 18 || b === 19 || b === 51)) ||
+      (a === 203 && b === 0)
+    ) return false;
+    if (ip === "255.255.255.255" || ip === "192.0.2.1" || ip === "203.0.113.1") return false;
+    return true;
+  }
+
+  if (net.isIP(ip) === 6) {
+    const normalized = ip.toLowerCase();
+    if (
+      normalized === "::" || normalized === "::1" ||
+      normalized.startsWith("fc") || normalized.startsWith("fd") ||
+      normalized.startsWith("fe8") || normalized.startsWith("fe9") ||
+      normalized.startsWith("fea") || normalized.startsWith("feb") ||
+      normalized.startsWith("ff") || normalized.startsWith("2001:db8:")
+    ) return false;
+    return true;
+  }
+
+  return false;
+}
+
+function getPublicClientIp(req) {
+  // Render проксирует запросы. Cloudflare передаёт CF-Connecting-IP;
+  // если его нет, Render указывает исходный адрес первым в X-Forwarded-For.
+  const candidates = [
+    req.headers["cf-connecting-ip"],
+    String(req.headers["x-forwarded-for"] || "").split(",")[0],
+    req.ip,
+    req.socket?.remoteAddress
+  ];
+
+  for (const candidate of candidates) {
+    const ip = String(candidate || "").trim().replace(/^["']|["']$/g, "");
+    if (isPublicClientIp(ip)) {
+      return ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+    }
+  }
+
+  // Не сохраняем внутренний адрес Render как IP пользователя.
+  return "unknown";
+}
+
 async function recordSecurityLogin(user, req, method = "email") {
   try {
-    let ip = String(req.ip || req.socket?.remoteAddress || "").trim();
-    if (ip.startsWith("::ffff:")) ip = ip.slice(7);
-    if (!ip || ip === "::1" || ip === "127.0.0.1") ip = "unknown";
-
+    const ip = getPublicClientIp(req);
     let country = null;
     let city = null;
-    // Geo lookup is server-side and best-effort; login never depends on it.
-    // Private/reserved IPs are stored but not sent to a geolocation provider.
-    const isPublicIPv4 = /^(?:\\d{1,3}\\.){3}\\d{1,3}$/.test(ip) &&
-      ip.split(".").every(part => Number(part) <= 255) &&
-      !ip.startsWith("10.") && !ip.startsWith("192.168.") &&
-      !ip.startsWith("172.16.") && !ip.startsWith("127.") &&
-      !ip.startsWith("169.254.");
-    const isPublicIPv6 = ip.includes(":") && !/^(::1|fc|fd|fe80)/i.test(ip);
 
-    if (ip !== "unknown" && (isPublicIPv4 || isPublicIPv6)) {
+    // Геолокация выполняется только для проверенного публичного IP.
+    if (ip !== "unknown") {
       try {
         const response = await fetch("https://ipwho.is/" + encodeURIComponent(ip), {
           signal: AbortSignal.timeout(2500),
@@ -1220,7 +1270,7 @@ async function recordSecurityLogin(user, req, method = "email") {
           }
         }
       } catch (geoError) {
-        // IP and timestamp are still recorded if geolocation is unavailable.
+        // IP и время входа всё равно сохраняются, если геолокация недоступна.
       }
     }
 
