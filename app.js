@@ -953,7 +953,7 @@ function showSocialPasswordSetup(suggestedLogin = "") {
   showModal(`
     <div class="auth-box">
       <h2>Создай логин и пароль Pinsk</h2>
-      <p>Telegram или VK подтвердил твой аккаунт. Придумай логин и пароль — в следующий раз входи без номера и кода.</p>
+      <p>Telegram подтвердил твой аккаунт. Придумай логин и пароль — в следующий раз входи без номера и кода.</p>
       <label>Логин Pinsk</label>
       <input id="socialLoginName" type="text" minlength="4" maxlength="24" autocomplete="username" value="${escapeHTML(generatedLogin)}" placeholder="Например, user482731">
       <label>Пароль</label>
@@ -1020,9 +1020,8 @@ function showAuth(mode = "login") {
         ИЛИ ЧЕРЕЗ
         <span style="height:1px;background:var(--border,#333);flex:1"></span>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:14px">
-        <button type="button" id="pinskTelegramLogin" class="secondary-button" style="min-height:44px">Telegram</button>
-        <button type="button" id="pinskVkLogin" class="secondary-button" style="min-height:44px">ВКонтакте</button>
+      <div style="display:flex;gap:10px;margin-bottom:14px">
+        <button type="button" id="pinskTelegramLogin" class="secondary-button" style="min-height:44px;flex:1">Telegram</button>
       </div>
       <div id="pinskTelegramWidget" style="display:flex;justify-content:center;margin-bottom:12px"></div>
       <p id="authError" class="error-text"></p>
@@ -1040,11 +1039,6 @@ function showAuth(mode = "login") {
     const target = $("authError");
     if (target) target.textContent = message || "Не удалось войти через соцсеть.";
   };
-
-  $("pinskVkLogin")?.addEventListener("click", () => {
-    window.location.href = "/api/auth/vk/start";
-  });
-
 
   async function completeTelegramGatewayLogin(result) {
     if (!result.user) throw new Error("Не удалось создать сессию.");
@@ -1122,8 +1116,6 @@ function showAuth(mode = "login") {
   (async () => {
     try {
       const providers = await api("/api/auth/providers");
-      const vkButton = $("pinskVkLogin");
-      if (vkButton) vkButton.hidden = !providers.vk;
       const tgButton = $("pinskTelegramLogin");
       if (tgButton) tgButton.hidden = !providers.telegram;
     } catch {}
@@ -1330,7 +1322,7 @@ function showProfile() {
     <div class="profile-modal">
       <h2>Мой аккаунт</h2>
       <h3>${escapeHTML(currentUser.name)}</h3>
-      ${currentUser.authProvider ? `<p>Способ входа: ${escapeHTML(currentUser.authProvider === "telegram_gateway" || currentUser.authProvider === "telegram" ? "Telegram" : currentUser.authProvider === "vk" ? "ВКонтакте" : currentUser.authProvider)}</p>` : (currentUser.email ? `<p>${escapeHTML(currentUser.email)}</p>` : "")}
+      ${currentUser.authProvider ? `<p>Способ входа: ${escapeHTML(currentUser.authProvider === "telegram_gateway" || currentUser.authProvider === "telegram" ? "Telegram" : currentUser.authProvider)}</p>` : (currentUser.email ? `<p>${escapeHTML(currentUser.email)}</p>` : "")}
       ${currentUser.loginName ? `<p>Логин Pinsk: <strong>${escapeHTML(currentUser.loginName)}</strong></p>` : ""}
       <p>Тариф: ${escapeHTML(role)}</p>
       ${role === "OWNER" ? "<p>Владелец Pinsk AI. Полный доступ без ограничений.</p>" : ""}
