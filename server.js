@@ -1655,8 +1655,16 @@ app.post("/api/auth/social/set-password", auth, async (req, res) => {
     const client = await pool.connect();
     try {
       await client.query("BEGIN");
+      const socialPending = await client.query(
+        "SELECT id FROM social_identities WHERE user_id=$1 AND password_configured=FALSE LIMIT 1",
+        [req.user.id]
+      );
+      if (!socialPending.rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "Для этого аккаунта настройка соцсети уже завершена." });
+      }
       const conflict = await client.query(
-        "SELECT id FROM users WHERE LOWER(login_name)=LOWER($1) AND id<>$2 FOR UPDATE",
+        "SELECT id FROM users WHERE (LOWER(login_name)=LOWER($1) OR LOWER(email)=LOWER($1)) AND id<>$2 FOR UPDATE",
         [loginName, req.user.id]
       );
       if (conflict.rows.length) {
