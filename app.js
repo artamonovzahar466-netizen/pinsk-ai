@@ -948,12 +948,14 @@ function showSetNewPassword(email, code, notice = "") {
 }
 
 function showSocialPasswordSetup(suggestedLogin = "") {
+  // Предлагаем нейтральный случайный логин вместо технического Telegram/VK ID.
+  const generatedLogin = "user" + String(Math.floor(100000 + Math.random() * 900000));
   showModal(`
     <div class="auth-box">
       <h2>Создай логин и пароль Pinsk</h2>
       <p>Telegram или VK подтвердил твой аккаунт. Придумай логин и пароль — в следующий раз входи без номера и кода.</p>
       <label>Логин Pinsk</label>
-      <input id="socialLoginName" type="text" minlength="4" maxlength="24" autocomplete="username" value="${escapeHTML(suggestedLogin)}" placeholder="Например, zahar_2026">
+      <input id="socialLoginName" type="text" minlength="4" maxlength="24" autocomplete="username" value="${escapeHTML(generatedLogin)}" placeholder="Например, user482731">
       <label>Пароль</label>
       <input id="socialLoginPassword" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="Минимум 8 символов">
       <label>Повтори пароль</label>
