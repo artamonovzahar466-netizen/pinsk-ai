@@ -988,12 +988,18 @@ function clearSessionCookie(res, req) {
 
 function publicUser(user) {
   const email = String(user.email || "").toLowerCase();
+  const syntheticSocialEmail = email.endsWith("@social.pinsk.invalid");
+  const authProvider = user.auth_provider ||
+    (email.startsWith("telegram_gateway_") ? "telegram_gateway" :
+     email.startsWith("telegram_") ? "telegram" :
+     email.startsWith("vk_") ? "vk" : null);
 
   return {
     id: user.id,
     name: user.name,
-    email: user.email,
+    email: syntheticSocialEmail ? null : (user.email || null),
     loginName: user.login_name || null,
+    authProvider,
     role: user.role,
     plan: user.role,
     isAdmin: user.role === "OWNER" && email === OWNER_EMAIL
