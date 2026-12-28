@@ -418,8 +418,11 @@ async function initializeDatabase() {
       password_hash TEXT NOT NULL,
       role TEXT NOT NULL DEFAULT 'FREE',
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
-      is_blocked INTEGER NOT NULL DEFAULT 0
+      is_blocked INTEGER NOT NULL DEFAULT 0,
+      login_name TEXT UNIQUE
     );
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS login_name TEXT;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_login_name ON users(LOWER(login_name)) WHERE login_name IS NOT NULL;
 
     CREATE TABLE IF NOT EXISTS social_identities (
       id BIGSERIAL PRIMARY KEY,
@@ -428,8 +431,10 @@ async function initializeDatabase() {
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
       UNIQUE(provider, provider_user_id),
-      UNIQUE(provider, user_id)
+      UNIQUE(provider, user_id),
+      password_configured BOOLEAN NOT NULL DEFAULT FALSE
     );
+    ALTER TABLE social_identities ADD COLUMN IF NOT EXISTS password_configured BOOLEAN NOT NULL DEFAULT FALSE;
 
     CREATE TABLE IF NOT EXISTS sessions (
       token_hash TEXT PRIMARY KEY,
@@ -988,6 +993,7 @@ function publicUser(user) {
     id: user.id,
     name: user.name,
     email: user.email,
+    loginName: user.login_name || null,
     role: user.role,
     plan: user.role,
     isAdmin: user.role === "OWNER" && email === OWNER_EMAIL
@@ -1572,14 +1578,15 @@ app.post("/api/auth/resend-code", async (req, res) => {
 
 app.post("/api/auth/login", async (req, res) => {
   try {
-    const email = String(req.body.email || "").trim().toLowerCase();
+    const identifier = String(req.body.identifier || req.body.email || "").trim().toLowerCase();
     const password = String(req.body.password || "");
 
     const result = await pool.query(`
       SELECT *
       FROM users
-      WHERE LOWER(email) = $1
-    `, [email]);
+      WHERE LOWER(email) = $1 OR LOWER(COALESCE(login_name, '')) = $1
+      LIMIT 1
+    `, [identifier]);
 
     const user = result.rows[0];
 
@@ -1595,6 +1602,7 @@ app.post("/api/auth/login", async (req, res) => {
       });
     }
 
+    const email = String(user.email || "").toLowerCase();
     if (email === OWNER_EMAIL && user.role !== "OWNER") {
       await pool.query(
         "UPDATE users SET role = 'OWNER' WHERE id = $1",
@@ -1630,6 +1638,48 @@ app.post("/api/auth/login", async (req, res) => {
     return res.status(500).json({
       error: "Ошибка входа."
     });
+  }
+});
+
+// Set a Pinsk login and password after the first social verification.
+app.post("/api/auth/social/set-password", auth, async (req, res) => {
+  try {
+    const loginName = String(req.body.loginName || "").trim();
+    const password = String(req.body.password || "");
+    if (!/^[a-zA-Z0-9._-]{4,24}$/.test(loginName)) {
+      return res.status(400).json({ error: "Логин должен содержать 4–24 символа: латинские буквы, цифры, точку, дефис или подчёркивание." });
+    }
+    if (password.length < 8 || password.length > 128) {
+      return res.status(400).json({ error: "Пароль должен содержать от 8 до 128 символов." });
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const conflict = await client.query(
+        "SELECT id FROM users WHERE LOWER(login_name)=LOWER($1) AND id<>$2 FOR UPDATE",
+        [loginName, req.user.id]
+      );
+      if (conflict.rows.length) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({ error: "Этот логин уже занят. Придумай другой." });
+      }
+      const updated = await client.query(
+        "UPDATE users SET login_name=$1, password_hash=$2 WHERE id=$3 RETURNING id,name,email,login_name,role,created_at,is_blocked",
+        [loginName, makePasswordHash(password), req.user.id]
+      );
+      await client.query("UPDATE social_identities SET password_configured=TRUE WHERE user_id=$1", [req.user.id]);
+      await client.query("COMMIT");
+      return res.json({ success: true, user: publicUser(updated.rows[0]) });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      if (error.code === "23505") return res.status(409).json({ error: "Этот логин уже занят. Придумай другой." });
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error("Social password setup error:", error.message);
+    return res.status(500).json({ error: "Не удалось сохранить логин и пароль." });
   }
 });
 
