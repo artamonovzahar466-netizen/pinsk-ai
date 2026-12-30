@@ -4050,7 +4050,14 @@ async function askAIStream(messages, onChunk, externalSignal = null) {
     (message.parts || []).some(part => Boolean(part.inlineData || part.fileData))
   );
   const requestModel = hasVisualInput ? VISION_MODEL : MODEL;
-  let completeAnswer = "";
+
+  // Резервные модели включаются автоматически, если основная перегружена.
+  // Все модели поддерживают потоковую генерацию и мультимодальный ввод.
+  const candidateModels = [...new Set([
+    requestModel,
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite"
+  ])];
 
   return executeWithKeyRotation(
     pool,
@@ -4060,92 +4067,161 @@ async function askAIStream(messages, onChunk, externalSignal = null) {
         ? AbortSignal.any(requestSignals)
         : requestSignals[0];
 
-      const response = await fetchGeminiWithRetry(
-        `https://generativelanguage.googleapis.com/v1beta/models/${requestModel}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
-            contents,
-            generationConfig: { maxOutputTokens: hasVisualInput ? 8192 : 2048 }
-          }),
-          signal: requestSignal
-        }
-      );
+      let lastModelError = null;
 
-      if (!response.ok) {
-        const data = await response.json().catch(() => ({}));
-        const error = new Error(data?.error?.message || `Gemini API вернул HTTP ${response.status}`);
-        error.status = response.status;
-        throw error;
-      }
-      if (!response.body) throw new Error("Gemini не открыл потоковую передачу ответа.");
+      for (let modelIndex = 0; modelIndex < candidateModels.length; modelIndex++) {
+        const activeModel = candidateModels[modelIndex];
+        let attemptAnswer = "";
+        let emittedAnyChunk = false;
 
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let attemptAnswer = "";
+        try {
+          const response = await fetchGeminiWithRetry(
+            "https://generativelanguage.googleapis.com/v1beta/models/" +
+              activeModel +
+              ":streamGenerateContent?alt=sse&key=" +
+              encodeURIComponent(apiKey),
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                ...(systemText ? { systemInstruction: { parts: [{ text: systemText }] } } : {}),
+                contents,
+                generationConfig: { maxOutputTokens: hasVisualInput ? 8192 : 2048 }
+              }),
+              signal: requestSignal
+            }
+          );
 
-      const consumeEvent = rawEvent => {
-        const dataLines = rawEvent.split("\n")
-          .filter(line => line.startsWith("data:"))
-          .map(line => line.slice(5).trim());
-        if (!dataLines.length) return;
-        const payload = dataLines.join("\n");
-        if (!payload || payload === "[DONE]") return;
-        let packet;
-        try { packet = JSON.parse(payload); } catch { return; }
-        if (packet.error) {
-          const error = new Error(packet.error.message || "Ошибка потоковой генерации Gemini.");
-          error.status = packet.error.code || 500;
-          throw error;
-        }
-        const textPart = (packet.candidates?.[0]?.content?.parts || [])
-          .filter(part => typeof part.text === "string")
-          .map(part => part.text)
-          .join("");
-        if (textPart) {
-          attemptAnswer += textPart;
-          completeAnswer = attemptAnswer;
-          onChunk(textPart);
-        }
-      };
-
-      try {
-        while (true) {
-          if (requestSignal?.aborted) {
-            const abortError = new Error("Генерация остановлена.");
-            abortError.name = "AbortError";
-            throw abortError;
+          if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            const error = new Error(
+              data?.error?.message || ("Gemini API вернул HTTP " + response.status)
+            );
+            error.status = response.status;
+            throw error;
           }
-          const { value, done } = await reader.read();
-          buffer += decoder.decode(value || new Uint8Array(), { stream: !done }).replace(/\r\n/g, "\n");
-          let boundary;
-          while ((boundary = buffer.indexOf("\n\n")) !== -1) {
-            const event = buffer.slice(0, boundary);
-            buffer = buffer.slice(boundary + 2);
-            consumeEvent(event);
+          if (!response.body) throw new Error("Gemini не открыл потоковую передачу ответа.");
+
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          let streamCompleted = false;
+
+          const consumeEvent = rawEvent => {
+            const dataLines = rawEvent.split("\n")
+              .filter(line => line.startsWith("data:"))
+              .map(line => line.slice(5).trim());
+            if (!dataLines.length) return;
+
+            const payload = dataLines.join("\n");
+            if (!payload || payload === "[DONE]") return;
+
+            let packet;
+            try {
+              packet = JSON.parse(payload);
+            } catch {
+              return;
+            }
+
+            if (packet.error) {
+              const error = new Error(packet.error.message || "Ошибка потоковой генерации Gemini.");
+              error.status = packet.error.code || 500;
+              throw error;
+            }
+
+            const textPart = (packet.candidates?.[0]?.content?.parts || [])
+              .filter(part => typeof part.text === "string")
+              .map(part => part.text)
+              .join("");
+
+            if (textPart) {
+              attemptAnswer += textPart;
+              if (typeof onChunk === "function") {
+                onChunk(textPart);
+                emittedAnyChunk = true;
+              }
+            }
+          };
+
+          try {
+            while (true) {
+              if (requestSignal?.aborted) {
+                const abortError = new Error("Генерация остановлена.");
+                abortError.name = "AbortError";
+                throw abortError;
+              }
+
+              const { value, done } = await reader.read();
+              buffer += decoder.decode(value || new Uint8Array(), { stream: !done }).replace(/\r\n/g, "\n");
+
+              let boundary;
+              while ((boundary = buffer.indexOf("\n\n")) !== -1) {
+                const event = buffer.slice(0, boundary);
+                buffer = buffer.slice(boundary + 2);
+                consumeEvent(event);
+              }
+
+              if (done) {
+                streamCompleted = true;
+                break;
+              }
+            }
+
+            if (buffer.trim()) consumeEvent(buffer);
+          } finally {
+            if (!streamCompleted) {
+              try { await reader.cancel(); } catch {}
+            }
           }
-          if (done) break;
-        }
-        if (buffer.trim()) consumeEvent(buffer);
-      } finally {
-        if (requestSignal?.aborted) {
-          try { await reader.cancel(); } catch {}
+
+          if (!attemptAnswer.trim()) {
+            throw new Error("Gemini не вернул текстовый ответ.");
+          }
+
+          console.info("Pinsk: потоковый ответ получен от " + activeModel + ".");
+          return attemptAnswer.trim();
+
+        } catch (error) {
+          if (requestSignal?.aborted || externalSignal?.aborted || error?.name === "AbortError") {
+            throw error;
+          }
+
+          // Нельзя незаметно переключать модель после отправки текста:
+          // это могло бы продублировать уже показанную пользователю часть ответа.
+          if (emittedAnyChunk || attemptAnswer.length > 0) {
+            const interrupted = new Error(
+              "Поток ответа прервался после начала генерации. Повтори запрос."
+            );
+            interrupted.status = 400;
+            interrupted.code = "GEMINI_STREAM_INTERRUPTED_AFTER_CHUNK";
+            interrupted.cause = error;
+            throw interrupted;
+          }
+
+          lastModelError = error;
+          const status = Number(error?.status || error?.statusCode || 0);
+          const message = String(error?.message || "").toLowerCase();
+          const canTryNextModel =
+            [404, 408, 425, 429, 500, 502, 503, 504, 529].includes(status) ||
+            /high demand|overloaded|temporarily unavailable|resource_exhausted|unavailable|model.*not found|not supported|не вернул текстовый ответ/i.test(message);
+
+          if (!canTryNextModel || modelIndex === candidateModels.length - 1) {
+            throw error;
+          }
+
+          console.warn(
+            "Pinsk: модель " + activeModel +
+            " временно недоступна (HTTP " + (status || "API") +
+            "). Переключение на " + candidateModels[modelIndex + 1] + "."
+          );
         }
       }
 
-      if (!attemptAnswer.trim()) throw new Error("Gemini не вернул текстовый ответ.");
-      return attemptAnswer.trim();
+      throw lastModelError || new Error("Все резервные модели Gemini временно недоступны.");
     },
     { maxAttempts: 5 }
   );
 }
-
-
-// Голосовой вывод выполняется встроенной озвучкой браузера (SpeechSynthesis).
-// Внешний TTS-провайдер и API-ключ для голосового режима не требуются.
 
 // ==========================================
 // CHAT WITH FILES AND IMAGES
@@ -4613,7 +4689,13 @@ app.post(
           }
           if (streamError.name !== "AbortError" && !streamController.signal.aborted) {
             console.error("Pinsk streaming chat error:", streamError.message);
-            sendEvent("error", { error: streamError.message || "Ошибка потоковой генерации." });
+            const rawError = String(streamError.message || "");
+            const friendlyError = /high demand|overloaded|temporarily unavailable|resource_exhausted|quota|rate.?limit|HTTP (429|500|502|503|504|529)/i.test(rawError)
+              ? "Сейчас все доступные модели ИИ перегружены или временно недоступны. Pinsk уже попробовал резервные модели. Попробуй ещё раз через минуту."
+              : (streamError.code === "GEMINI_STREAM_INTERRUPTED_AFTER_CHUNK"
+                ? "Ответ прервался во время генерации. Попробуй отправить сообщение ещё раз."
+                : "Не удалось получить ответ. Попробуй повторить запрос.");
+            sendEvent("error", { error: friendlyError });
           }
           return res.end();
         }
